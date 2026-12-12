@@ -58,44 +58,81 @@ LOCAL_COPY = "/tmp/salary_ledger.json"
 
 BTN_LOG = "📝 سجل"
 BTN_TODAY = "📅 اليوم"
-BTN_PICK = "🗓 اختار يوم"
+BTN_PICK = "🗓 اختر يوم"
 BTN_SUMMARY = "📊 ملخص"
 BTN_SETTINGS = "⚙️ الإعدادات"
 BTN_LAW = "⚖️ قانون العمل"
 
 def menu(today=None) -> ReplyKeyboardMarkup:
-    """زراير تحت، وزر اليوم بيبقى اسم اليوم وتاريخه."""
-    d = today or core.today_cairo()
-    today_btn = f"📅 {core.day_name(d)} {d.day}"
+    """الصف الرئيسي: سجل / اختار يوم / ملخص / الإعدادات / قانون العمل."""
     return ReplyKeyboardMarkup(
-        [[KeyboardButton(BTN_LOG), KeyboardButton(today_btn)],
-         [KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
+        [[KeyboardButton(BTN_LOG), KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
          [KeyboardButton(BTN_SETTINGS), KeyboardButton(BTN_LAW)]],
         resize_keyboard=True,
     )
 
 
+# أنواع اليوم. كل نوع معاه ليستة subs فاضية دلوقتي: لما هيما يقول بنود نوع،
+# بتتحط هنا كأزرار فرعية من غير أي تعديل في باقي الكود.
+NATURES = {
+    "work":   {"label": "يوم عمل",  "subs": [
+        {"label": "مواصلات", "code": "transport", "action": "transport"},
+        {"label": "مأمورية", "code": "errand", "action": "nature"},
+    ]},
+    "leave":  {"label": "إجازة",    "subs": []},
+    "absent": {"label": "غياب",     "subs": []},
+    "home":   {"label": "في المنزل", "subs": []},
+}
+NATURE_ORDER = ["work", "leave", "absent", "home"]
+
+
+def nature_keyboard(day: str) -> InlineKeyboardMarkup:
+    rows, row = [], []
+    for key in NATURE_ORDER:
+        item = NATURES[key]
+        cb = f"natm:{day}:{key}" if item["subs"] else f"nat:{day}:{key}"
+        row.append(InlineKeyboardButton(item["label"], callback_data=cb))
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def nature_submenu(day: str, key: str) -> InlineKeyboardMarkup:
+    item = NATURES.get(key) or {}
+    rows = [[InlineKeyboardButton(item.get("label", key), callback_data=f"natd:{day}:{key}")]]
+    for sub in (item.get("subs") or []):
+        rows.append([InlineKeyboardButton(sub["label"],
+                                          callback_data=f"nats:{day}:{key}:{sub['code']}")])
+    rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"natc:{day}")])
+    return InlineKeyboardMarkup(rows)
+
+
 QUICK_ROWS = [
-    [("بيت", "expense", "home"), ("شغل", "expense", "work"), ("أخرى", "expense", "other")],
+    [("المنزل", "expense", "home"), ("العمل", "expense", "work"), ("أخرى", "expense", "other")],
     [("دخل", "income", "-"), ("بونص", "bonus", "-"), ("خصم", "deduction", "-")],
     [("تأخير", "lateness", "-"), ("إذن", "permission", "-"), ("غياب", "absence", "-")],
-    [("أوفر تايم", "overtime", "-")],
+    [("عمل إضافي", "overtime", "-")],
 ]
 
 ASK = {
-    "lateness": "كام دقيقة تأخير؟",
-    "permission": "كام دقيقة إذن؟",
-    "overtime": "كام ساعة أوفر تايم؟",
-    "absence": "كام يوم غياب؟",
-    "dayoff": "كام يوم شغل في الأجازة؟",
+    "lateness": "كم دقيقة تأخير؟",
+    "permission": "كم دقيقة إذن؟",
+    "overtime": "كم ساعة عمل إضافي؟",
+    "absence": "كم يوم غياب؟",
+    "dayoff": "كم يوم عمل في الإجازة؟",
 }
 
 
-def quick_keyboard(day: str) -> InlineKeyboardMarkup:
+def quick_keyboard(day: str, with_nature_change: bool = False) -> InlineKeyboardMarkup:
     rows = []
     for row in QUICK_ROWS:
         rows.append([InlineKeyboardButton(label, callback_data=f"q:{day}:{t}:{c}")
                      for label, t, c in row])
+    if with_nature_change:
+        rows.append([InlineKeyboardButton("🔁 تغيير نوع اليوم", callback_data=f"natc:{day}")])
     return InlineKeyboardMarkup(rows)
 
 def welcome_text(today=None) -> str:
@@ -110,7 +147,7 @@ def welcome_text(today=None) -> str:
         "• اشتغلت أوفر تايم ساعتين\n"
         "• امبارح خدت إذن ساعة\n"
         "\n"
-        f"الأزرار اللي تحت: سجل / {core.day_name(d)} {d.day} / اختار يوم / ملخص / الإعدادات / قانون العمل"
+        "الأزرار اللي تحت: سجل / اختار يوم / ملخص / الإعدادات / قانون العمل"
     )
 
 
@@ -529,6 +566,34 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         )
         return True
 
+    if kind == "transport":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        pairs = core.parse_transport(text)
+        if not pairs:
+            await update.effective_message.reply_text(
+                "لم أجد مبلغًا في الرسالة. اكتب المبلغ، أو كل توصيلة وتكلفتها.")
+            return True
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        entries = [{
+            "id": "e-" + os.urandom(4).hex(),
+            "type": core.EXPENSE,
+            "cat": "work",
+            "value": v,
+            "unit": "money",
+            "note": d[:120],
+            "at": now,
+        } for d, v in pairs]
+        core.add_entries(STORE.data, day, entries)
+        st.pop("pending", None)
+        await STORE.save()
+        total = sum(v for _, v in pairs)
+        body = "\n".join(core.entry_line(e) for e in entries)
+        await update.effective_message.reply_text(
+            f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج",
+            reply_markup=quick_keyboard(day, with_nature_change=True),
+        )
+        return True
+
     if kind == "setting":
         key = pending["key"]
         ok, shown = apply_setting(key, text)
@@ -581,6 +646,28 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
+async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """«سجل» بيبدأ اليوم: أول سؤال نوع اليوم، وبعدها الحركات زي ما هي."""
+    if not owner_only(update):
+        await deny(update)
+        return
+    uid = update.effective_user.id
+    day = selected_day(STORE.data, uid)
+    key_day = day.isoformat()
+    info = STORE.data.get("days", {}).get(key_day) or {}
+    if info.get("nature") in NATURES:
+        await update.effective_message.reply_text(
+            f"نوع اليوم: {NATURES[info['nature']]['label']}\n"
+            "اختر نوع الحركة، أو اكتب كما تريد.",
+            reply_markup=quick_keyboard(key_day, with_nature_change=True),
+        )
+        return
+    await update.effective_message.reply_text(
+        f"بدء تسجيل يوم {core.fmt_day(day)}.\nما نوع هذا اليوم؟",
+        reply_markup=nature_keyboard(key_day),
+    )
+
+
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
@@ -598,7 +685,7 @@ async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text("ملخص إيه؟", reply_markup=summary_keyboard())
+    await update.effective_message.reply_text("أي ملخص تريد؟", reply_markup=summary_keyboard())
 
 
 async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -606,7 +693,7 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await deny(update)
         return
     await update.effective_message.reply_text(
-        "الإعدادات — دوس على أي حاجة تغيرها:", reply_markup=settings_keyboard(STORE.data)
+        "الإعدادات — اختر ما تريد تغييره:", reply_markup=settings_keyboard(STORE.data)
     )
 
 
@@ -614,7 +701,7 @@ async def cmd_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text("اختار اليوم:", reply_markup=day_keyboard(core.today_cairo()))
+    await update.effective_message.reply_text("اختر اليوم:", reply_markup=day_keyboard(core.today_cairo()))
 
 
 async def cmd_law(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -622,7 +709,7 @@ async def cmd_law(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await deny(update)
         return
     await update.effective_message.reply_text(
-        "قانون العمل — اختار البند:",
+        "قانون العمل — اختر البند:",
         reply_markup=law_keyboard(),
     )
 
@@ -644,15 +731,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if text in (BTN_LOG, "سجل"):
-        d = selected_day(STORE.data, uid)
-        await update.effective_message.reply_text(
-            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=menu()
-        )
+        await cmd_log(update, context)
         return
     if text.startswith("📅") or text == BTN_TODAY:
         await cmd_today(update, context)
         return
-    if text in (BTN_PICK, "اختار يوم"):
+    if text in (BTN_PICK, "اختار يوم", "اختر يوم"):
         await cmd_pick(update, context)
         return
     if text in (BTN_SUMMARY, "ملخص"):
@@ -707,6 +791,82 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تمام، شغال على {core.fmt_day(d)}\nدوس على نوع الحركة، أو اكتب عادي.",
             reply_markup=quick_keyboard(day),
+        )
+        return
+
+    if data.startswith("natc:"):
+        day = data.split(":", 1)[1]
+        await query.message.reply_text("ما نوع هذا اليوم؟", reply_markup=nature_keyboard(day))
+        return
+
+    if data.startswith("natd:"):
+        parts = data.split(":")
+        day, key = parts[1], parts[2]
+        if key not in NATURES:
+            return
+        core.set_nature(STORE.data, day, key)
+        await STORE.save()
+        d = dt.date.fromisoformat(day)
+        await query.message.reply_text(
+            f"تم التسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
+            "اختر نوع الحركة، أو اكتب كما تريد.",
+            reply_markup=quick_keyboard(day, with_nature_change=True),
+        )
+        return
+
+    if data.startswith("natm:"):
+        parts = data.split(":")
+        day, key = parts[1], parts[2]
+        item = NATURES.get(key) or {}
+        await query.message.reply_text(f"{item.get('label', '')} — ما البنود؟",
+                                       reply_markup=nature_submenu(day, key))
+        return
+
+    if data.startswith("nats:"):
+        parts = data.split(":", 3)
+        day, key, code = parts[1], parts[2], parts[3]
+        if key not in NATURES:
+            return
+        sub = next((x for x in NATURES[key]["subs"] if x["code"] == code), None)
+        if sub is None:
+            return
+        if sub.get("action") == "transport":
+            st = state_of(STORE.data, uid)
+            core.set_nature(STORE.data, day, key)
+            st["pending"] = {"kind": "transport", "day": day}
+            await STORE.save()
+            await query.message.reply_text(
+                "مصروف مواصلات يوم العمل.\n"
+                "اكتب المبلغ مرة واحدة، أو اكتب كل توصيلة وتكلفتها."
+            )
+            return
+        core.set_nature(STORE.data, day, key, code)
+        await STORE.save()
+        d = dt.date.fromisoformat(day)
+        extra = "\nالمأمورية دون أي تكلفة على اليوم." if code == "errand" else ""
+        await query.message.reply_text(
+            f"تم التسجيل: {core.nature_label(STORE.data, day)} — {core.fmt_day(d)}{extra}\n"
+            "اختر نوع الحركة، أو اكتب كما تريد.",
+            reply_markup=quick_keyboard(day, with_nature_change=True),
+        )
+        return
+
+    if data.startswith("nat:"):
+        parts = data.split(":")
+        day, key = parts[1], parts[2]
+        if key not in NATURES:
+            return
+        if NATURES[key]["subs"]:
+            await query.message.reply_text(f"{NATURES[key]['label']} — ما البنود؟",
+                                           reply_markup=nature_submenu(day, key))
+            return
+        core.set_nature(STORE.data, day, key)
+        await STORE.save()
+        d = dt.date.fromisoformat(day)
+        await query.message.reply_text(
+            f"تم تسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
+            "اختر نوع الحركة، أو اكتب كما تريد.",
+            reply_markup=quick_keyboard(day, with_nature_change=True),
         )
         return
 
