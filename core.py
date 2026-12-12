@@ -590,6 +590,10 @@ def day_summary(ledger, day: str) -> str:
     if nat:
         lines.append(f"نوع اليوم: {nat}")
         lines.append("")
+    errand = (info.get("errand_name") or "").strip()
+    if errand:
+        lines.append(f"المأمورية: {errand}")
+        lines.append("")
     if not entries:
         lines.append("مفيش حاجة متسجلة اليوم ده.")
         return "\n".join(lines)
