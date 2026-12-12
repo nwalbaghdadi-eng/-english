@@ -146,13 +146,6 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-QUICK_ROWS = [
-    [("المنزل", "expense", "home"), ("العمل", "expense", "work"), ("أخرى", "expense", "other")],
-    [("دخل", "income", "-"), ("بونص", "bonus", "-"), ("خصم", "deduction", "-")],
-    [("تأخير", "lateness", "-"), ("إذن", "permission", "-"), ("غياب", "absence", "-")],
-    [("عمل إضافي", "overtime", "-")],
-]
-
 ASK = {
     "lateness": "كم دقيقة تأخير؟",
     "permission": "كم دقيقة إذن؟",
@@ -167,6 +160,7 @@ ACTION_EDIT = "تعديل"
 ACTION_DEL = "حذف"
 ACTION_BACK = "رجوع للقائمة السابقة"
 ACTION_HOME = "رجوع للقائمة الرئيسية"
+ACTION_TYPE = "تغيير نوع اليوم"
 
 
 def action_rows(day: str):
@@ -177,25 +171,25 @@ def action_rows(day: str):
          InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")],
         [InlineKeyboardButton(ACTION_BACK, callback_data=f"act:back:{day}"),
          InlineKeyboardButton(ACTION_HOME, callback_data=f"act:home:{day}")],
+        [InlineKeyboardButton(ACTION_TYPE, callback_data=f"natc:{day}")],
     ]
 
 
-def saved_markup(day: str, with_nature_change: bool = True) -> InlineKeyboardMarkup:
-    """اللوحة اللي بتظهر بعد أي تسجيل في أي فرع: أنواع الحركة + صف الإجراءات."""
-    return quick_keyboard(day, with_nature_change=with_nature_change, with_actions=True)
+def saved_markup(day: str) -> InlineKeyboardMarkup:
+    """اللوحة اللي بتظهر بعد أي تسجيل في أي فرع: صف الإجراءات بس."""
+    return InlineKeyboardMarkup(action_rows(day))
 
 
-def quick_keyboard(day: str, with_nature_change: bool = False,
-                   with_actions: bool = False) -> InlineKeyboardMarkup:
-    rows = []
-    for row in QUICK_ROWS:
-        rows.append([InlineKeyboardButton(label, callback_data=f"q:{day}:{t}:{c}")
-                     for label, t, c in row])
-    if with_nature_change:
-        rows.append([InlineKeyboardButton("🔁 تغيير نوع اليوم", callback_data=f"natc:{day}")])
-    if with_actions:
-        rows += action_rows(day)
-    return InlineKeyboardMarkup(rows)
+def day_entry_markup(day: str) -> InlineKeyboardMarkup:
+    """اللي بيظهر لما يفتح يوم: أنواع اليوم، أو أزرار نوعه، أو صف الإجراءات."""
+    info = STORE.data.get("days", {}).get(day) or {}
+    key = info.get("nature")
+    if key in NATURES and NATURES[key]["subs"]:
+        return nature_submenu(day, key)
+    if key in NATURES:
+        return InlineKeyboardMarkup(action_rows(day))
+    return nature_keyboard(day)
+
 
 def welcome_text(today=None) -> str:
     d = today or core.today_cairo()
@@ -786,11 +780,12 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     day = selected_day(STORE.data, uid)
     key_day = day.isoformat()
     info = STORE.data.get("days", {}).get(key_day) or {}
-    if info.get("nature") in NATURES:
+    key = info.get("nature")
+    if key in NATURES:
         await update.effective_message.reply_text(
-            f"نوع اليوم: {NATURES[info['nature']]['label']}\n"
-            "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=quick_keyboard(key_day, with_nature_change=True),
+            f"نوع اليوم: {NATURES[key]['label']} — {core.fmt_day(day)}\n"
+            "اختر من الأزرار، أو اكتب كما تريد.",
+            reply_markup=day_entry_markup(key_day),
         )
         return
     await update.effective_message.reply_text(
@@ -920,8 +915,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await STORE.save()
         d = dt.date.fromisoformat(day)
         await query.message.reply_text(
-            f"تمام، شغال على {core.fmt_day(d)}\nدوس على نوع الحركة، أو اكتب عادي.",
-            reply_markup=quick_keyboard(day),
+            f"{core.fmt_day(d)}\nما نوع هذا اليوم؟",
+            reply_markup=day_entry_markup(day),
         )
         return
 
