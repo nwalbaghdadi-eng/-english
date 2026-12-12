@@ -133,6 +133,29 @@ def find_button(key: str, path):
     return node, parent
 
 
+def filled_srcs(day: str) -> set:
+    """أكواد البنود اللي ليها بيانات متسجلة على اليوم ده."""
+    info = STORE.data.get("days", {}).get(day) or {}
+    return {e.get("src") for e in (info.get("entries") or []) if e.get("src")}
+
+
+def sub_done(day: str, codes) -> bool:
+    """هل البند ده فيه بيانات خلاص؟"""
+    path = ".".join(codes)
+    info = STORE.data.get("days", {}).get(day) or {}
+    srcs = filled_srcs(day)
+    if path == "errand":
+        return bool((info.get("errand_name") or "").strip()) or \
+            any(s.startswith("errand.") for s in srcs)
+    if path == "lateness":
+        return bool(info.get("arrival")) or path in srcs
+    return any(s == path or s.startswith(path + ".") for s in srcs)
+
+
+def sub_label(day: str, codes, sub) -> str:
+    return ("✓ " if sub_done(day, codes) else "") + sub["label"]
+
+
 def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     path = path or []
     node, _ = find_button(key, path)
@@ -142,7 +165,7 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
     for sub in (node.get("subs") or []):
         code_path = ".".join(path + [sub["code"]])
-        rows.append([InlineKeyboardButton(sub["label"],
+        rows.append([InlineKeyboardButton(sub_label(day, path + [sub["code"]], sub),
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
@@ -152,7 +175,7 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
 def errand_rows(day: str) -> list:
     """بنود المأمورية وتحتهم رجوع — من غير صف تعديل/حذف الاسم."""
     node, _ = find_button("work", ["errand"])
-    rows = [[InlineKeyboardButton(sub["label"],
+    rows = [[InlineKeyboardButton(sub_label(day, ["errand", sub["code"]], sub),
                                   callback_data=f"nats:{day}:work:errand.{sub['code']}")]
             for sub in (node.get("subs") or [])]
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
@@ -832,6 +855,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             "value": val,
             "unit": core.UNIT.get(pending["type"], "money"),
             "note": pending.get("clause", "")[:120],
+            "src": pending.get("src") or "",
             "at": dt.datetime.now().isoformat(timespec="seconds"),
         }
         core.add_entries(STORE.data, pending["day"], [entry])
@@ -912,7 +936,8 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         if val is None:
             await update.effective_message.reply_text("اكتب المبلغ بس، مثلاً 150")
             return True
-        st["pending"] = {"kind": "deduction_reason", "day": pending.get("day"), "value": val}
+        st["pending"] = {"kind": "deduction_reason", "day": pending.get("day"), "value": val,
+                         "src": pending.get("src") or ""}
         await STORE.save()
         await update.effective_message.reply_text("ما سبب الجزاء؟ اكتبه بكلامك.")
         return True
@@ -926,6 +951,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             "value": pending.get("value"),
             "unit": "money",
             "note": (text or "").strip()[:120],
+            "src": pending.get("src") or "",
             "at": dt.datetime.now().isoformat(timespec="seconds"),
         }
         core.add_entries(STORE.data, day, [entry])
@@ -958,6 +984,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
                 "value": late,
                 "unit": "min",
                 "note": f"الوصول {hm}",
+                "src": pending.get("src") or "",
                 "at": dt.datetime.now().isoformat(timespec="seconds"),
             }
             core.add_entries(STORE.data, day, [entry])
@@ -997,6 +1024,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             "value": v,
             "unit": "money",
             "note": d[:120],
+            "src": pending.get("src") or "",
             "at": now,
         } for d, v in pairs]
         core.add_entries(STORE.data, day, entries)
@@ -1382,7 +1410,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             return
         if sub.get("action") == "text":
             st = state_of(STORE.data, uid)
-            st["pending"] = {"kind": "text", "day": day, "field": sub["field"]}
+            st["pending"] = {"kind": "text", "day": day, "field": sub["field"],
+                             "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
             await query.message.reply_text(sub.get("prompt", "اكتب النص."))
@@ -1391,7 +1420,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if action == "arrival":
             st = state_of(STORE.data, uid)
             core.set_nature(STORE.data, day, key)
-            st["pending"] = {"kind": "arrival", "day": day}
+            st["pending"] = {"kind": "arrival", "day": day, "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
             await query.message.reply_text(
@@ -1400,7 +1429,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if action == "amount":
             st = state_of(STORE.data, uid)
             st["pending"] = {"kind": "amount", "type": sub["type"], "cat": None,
-                             "day": day, "clause": sub.get("note", "")}
+                             "day": day, "clause": sub.get("note", ""),
+                             "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
             await query.message.reply_text("بكم؟")
@@ -1410,13 +1440,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             core.set_nature(STORE.data, day, key)
             typ = sub.get("type")
             if sub.get("need_reason"):
-                st["pending"] = {"kind": "deduction_amount", "day": day, "type": typ}
+                st["pending"] = {"kind": "deduction_amount", "day": day, "type": typ,
+                                 "src": ".".join(codes)}
                 mark_inner(uid)
                 await STORE.save()
                 await query.message.reply_text(f"{sub['label']} — بكم؟")
                 return
             st["pending"] = {"kind": "amount", "type": typ, "cat": None,
-                             "day": day, "clause": ""}
+                             "day": day, "clause": "", "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
             await query.message.reply_text(ASK.get(typ, "بكم؟"))
@@ -1425,7 +1456,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             st = state_of(STORE.data, uid)
             core.set_nature(STORE.data, day, key)
             st["pending"] = {"kind": "transport", "day": day,
-                             "note": sub.get("note") or "مواصلات"}
+                             "note": sub.get("note") or "مواصلات",
+                             "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
             label = sub.get("note") or "مواصلات"
