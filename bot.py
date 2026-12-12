@@ -380,12 +380,12 @@ def mark_inner(uid: int) -> None:
 
 
 def saved_markup(day: str, uid: int = None) -> InlineKeyboardMarkup:
-    """بعد أي حفظ: أزرار القائمة اللي هو جواها، وتحتهم صف الإجراءات."""
+    """بعد أي حفظ: صف الإجراءات الأول، وتحتهم أزرار القائمة اللي هو جواها."""
     uid = uid or OWNER_ID
     mark_inner(uid)
     st = state_of(STORE.data, uid)
-    rows = menu_rows_for(day, st.get("owner") or {})
-    rows += action_rows(day)
+    rows = action_rows(day)
+    rows += menu_rows_for(day, st.get("owner") or {})
     return InlineKeyboardMarkup(rows)
 
 
