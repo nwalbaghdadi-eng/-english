@@ -269,12 +269,17 @@ def push_screen(uid: int, screen) -> None:
 
 
 async def go_back(msg, uid: int) -> None:
-    """الرجوع الوحيد في البوت: بيطلع خطوة واحدة من تاريخ الشاشات."""
+    """الرجوع الوحيد في البوت.
+
+    لو في سؤال مفتوح (مبلغ/وقت/سبب/اسم) بيقفله ويرجع للقائمة اللي جواه.
+    لو مفيش سؤال، بيطلع خطوة واحدة من تاريخ الشاشات.
+    """
     st = state_of(STORE.data, uid)
-    st.pop("pending", None)
+    had_prompt = st.pop("pending", None) is not None
     hist = st.setdefault("hist", [])
-    if hist:
-        hist.pop()
+    if not had_prompt:
+        if hist:
+            hist.pop()
     if not hist:
         hist.append({"kind": "main"})
     await render_screen(msg, uid, hist[-1], append=False)
