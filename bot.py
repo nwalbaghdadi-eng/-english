@@ -214,6 +214,17 @@ def screen_text(screen) -> str:
     return "القائمة الرئيسية."
 
 
+def day_screen(day: str):
+    """الشاشة اللي تخص اليوم ده — بتستخدم لما الستاك يبقى فاضي."""
+    info = STORE.data.get("days", {}).get(day) or {}
+    key = info.get("nature")
+    if key in NATURES and NATURES[key]["subs"]:
+        return {"kind": "nature", "day": day, "key": key, "path": []}
+    if key in NATURES:
+        return {"kind": "nature", "day": day, "key": key, "path": []}
+    return {"kind": "day_types", "day": day}
+
+
 def push_screen(uid: int, screen) -> None:
     st = state_of(STORE.data, uid)
     nav = st.setdefault("nav", [])
@@ -1007,8 +1018,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             elif len(nav) >= 2:
                 nav.pop()
                 screen = nav[-1]          # مستوى واحد لفوق
+            elif nav:
+                screen = nav[-1]          # مفيش أعمق من كده: يفضل مكانه
             else:
-                screen = {"kind": "main"}
+                screen = day_screen(day)  # ستاك فاضي (زرار قديم): يفضل في اليوم
                 nav[:] = [screen]
             st["in_entry"] = False
             if not nav or nav[-1] != screen:
@@ -1192,6 +1205,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("q:"):
         parts = data.split(":")
         day = parts[1]
+        st0 = state_of(STORE.data, uid)
+        if not st0.get("nav"):
+            push_screen(uid, day_screen(day))
         typ = parts[2]
         cat = parts[3] if len(parts) > 3 else "-"
         st = state_of(STORE.data, uid)
