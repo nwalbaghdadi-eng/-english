@@ -62,12 +62,40 @@ BTN_PICK = "🗓 اختار يوم"
 BTN_SUMMARY = "📊 ملخص"
 BTN_SETTINGS = "⚙️ الإعدادات"
 
-MENU = ReplyKeyboardMarkup(
-    [[KeyboardButton(BTN_LOG), KeyboardButton(BTN_TODAY)],
-     [KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
-     [KeyboardButton(BTN_SETTINGS)]],
-    resize_keyboard=True,
-)
+def menu(today=None) -> ReplyKeyboardMarkup:
+    """زراير تحت، وزر النهارده بيبقى اسم اليوم وتاريخه."""
+    d = today or core.today_cairo()
+    today_btn = f"📅 {core.day_name(d)} {d.day}"
+    return ReplyKeyboardMarkup(
+        [[KeyboardButton(BTN_LOG), KeyboardButton(today_btn)],
+         [KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
+         [KeyboardButton(BTN_SETTINGS)]],
+        resize_keyboard=True,
+    )
+
+
+QUICK_ROWS = [
+    [("بيت", "expense", "home"), ("شغل", "expense", "work"), ("أخرى", "expense", "other")],
+    [("دخل", "income", "-"), ("بونص", "bonus", "-"), ("خصم", "deduction", "-")],
+    [("تأخير", "lateness", "-"), ("إذن", "permission", "-"), ("غياب", "absence", "-")],
+    [("أوفر تايم", "overtime", "-")],
+]
+
+ASK = {
+    "lateness": "كام دقيقة تأخير؟",
+    "permission": "كام دقيقة إذن؟",
+    "overtime": "كام ساعة أوفر تايم؟",
+    "absence": "كام يوم غياب؟",
+    "dayoff": "كام يوم شغل في الأجازة؟",
+}
+
+
+def quick_keyboard(day: str) -> InlineKeyboardMarkup:
+    rows = []
+    for row in QUICK_ROWS:
+        rows.append([InlineKeyboardButton(label, callback_data=f"q:{day}:{t}:{c}")
+                     for label, t, c in row])
+    return InlineKeyboardMarkup(rows)
 
 WELCOME = (
     "أهلاً يا هيما 👋\n"
@@ -463,7 +491,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     state_of(STORE.data, uid)
     await STORE.save()
-    await update.effective_message.reply_text(WELCOME, reply_markup=MENU)
+    await update.effective_message.reply_text(WELCOME, reply_markup=menu(today))
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -476,7 +504,7 @@ async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     st["selected_day"] = today.isoformat()
     await STORE.save()
     await update.effective_message.reply_text(core.day_summary(STORE.data, today.isoformat()),
-                                              reply_markup=MENU)
+                                              reply_markup=menu(today))
 
 
 async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -506,7 +534,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text(WELCOME, reply_markup=MENU)
+    await update.effective_message.reply_text(WELCOME, reply_markup=menu(today))
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -521,10 +549,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text in (BTN_LOG, "سجل"):
         d = selected_day(STORE.data, uid)
         await update.effective_message.reply_text(
-            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=MENU
+            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=menu(today)
         )
         return
-    if text in (BTN_TODAY, "النهارده"):
+    if text.startswith("📅") or text in (BTN_TODAY, "النهارده"):
         await cmd_today(update, context)
         return
     if text in (BTN_PICK, "اختار يوم"):
@@ -542,6 +570,12 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await handle_setting_phrase(update, uid, text):
         return
     if await handle_correction(update, uid, text):
+        return
+    q = parse_question(text, core.today_cairo())
+    if q:
+        await update.effective_message.reply_text(
+            answer_totals(STORE.data, q, selected_day(STORE.data, uid))
+        )
         return
     await handle_text_entries(update, uid, text)
 
@@ -564,10 +598,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await STORE.save()
         d = dt.date.fromisoformat(day)
         await query.message.reply_text(
-            f"تمام، شغال على {core.fmt_day(d)}.\nاكتب اللي حصل، أو شوف اللي متسجل:",
-            reply_markup=InlineKeyboardMarkup(
-                [[InlineKeyboardButton("شوف اليوم", callback_data=f"v:{day}")]]),
+            f"تمام، شغال على {core.fmt_day(d)}\nدوس على نوع الحركة، أو اكتب عادي.",
+            reply_markup=quick_keyboard(day),
         )
+        return
+
+    if data.startswith("q:"):
+        parts = data.split(":")
+        day = parts[1]
+        typ = parts[2]
+        cat = parts[3] if len(parts) > 3 else "-"
+        st = state_of(STORE.data, uid)
+        st["pending"] = {"kind": "amount", "type": typ,
+                         "cat": None if cat in ("-", "") else cat,
+                         "day": day, "clause": ""}
+        await STORE.save()
+        await query.message.reply_text(ASK.get(typ, "بكام؟"))
         return
 
     if data.startswith("v:"):
@@ -733,3 +779,59 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# --------------------------------------------------------------------------
+# أسئلة المجاميع (محلية هنا عشان متبقاش محتاجة تحديث core)
+# --------------------------------------------------------------------------
+_Q_WORDS = ["كام", "مجموع", "الحساب", "اجمالي", "قد ايه", "فاضل", "باقي", "توتال"]
+
+
+def parse_question(text, today):
+    n = core.norm(text)
+    if not any(core.norm(w) in n for w in _Q_WORDS):
+        return None
+    typ, _cat = core.detect_type(text)
+    if typ and core._NUM.search(n):
+        return None
+    scope = "day"
+    if any(w in n for w in ["الاسبوع", "اسبوع"]):
+        scope = "week"
+    elif any(w in n for w in ["الشهر", "شهر"]):
+        scope = "month"
+    metric = "all"
+    if any(w in n for w in ["صرفت", "خرج", "مصاريف", "مصروف"]):
+        metric = "spend"
+    elif any(w in n for w in ["دخل", "قبضت", "استلمت", "كسبت", "دخلت"]):
+        metric = "income"
+    return {"scope": scope, "day": core.day_hint(text, today), "metric": metric}
+
+
+def answer_totals(ledger, q, today):
+    if q["scope"] == "week":
+        start, end = core.week_bounds(today)
+        if q["metric"] == "spend":
+            t = core.range_totals(ledger, start, end)
+            return f"خرج الأسبوع: {core.money(t[core.EXPENSE])} ج"
+        if q["metric"] == "income":
+            t = core.range_totals(ledger, start, end)
+            return f"دخل الأسبوع: {core.money(t[core.INCOME] + t[core.BONUS])} ج"
+        return core.range_summary(ledger, start, end,
+                                  f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}")
+    if q["scope"] == "month":
+        start, end = core.month_bounds(today)
+        if q["metric"] == "spend":
+            t = core.range_totals(ledger, start, end)
+            return f"خرج الشهر: {core.money(t[core.EXPENSE])} ج"
+        if q["metric"] == "income":
+            t = core.range_totals(ledger, start, end)
+            return f"دخل الشهر: {core.money(t[core.INCOME] + t[core.BONUS])} ج"
+        return core.range_summary(ledger, start, end, f"شهر {today.month}/{today.year}")
+    day = q.get("day") or today
+    t = core.day_totals(ledger, day.isoformat())
+    head = (f"{core.fmt_day(day)}\n"
+            f"خرج: {core.money(t[core.EXPENSE])} ج\n"
+            f"دخل: {core.money(t[core.INCOME] + t[core.BONUS])} ج")
+    if q["metric"] in ("spend", "income"):
+        return head
+    return head + "\n\n" + core.day_summary(ledger, day.isoformat())
