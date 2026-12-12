@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import hashlib
 import io
 import json
 import logging
@@ -28,6 +29,9 @@ import os
 import re
 import threading
 import time
+import urllib.parse
+import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -1372,6 +1376,117 @@ def mentions_law(text: str) -> bool:
     return any(core.norm(w) in n for w in _LAW_VOCAB)
 
 
+LAW_Q_MAX = 50
+LAW_LOCK = threading.Lock()
+SEND = {"fn": None}          # بيتغير في الاختبار؛ في الإنتاج بيبعت بتليجرام
+
+
+def _law_now() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def law_log(kind: str, text: str, n: int) -> dict:
+    """سؤال القانون في لستة مستقلة (آخر 50) — مش بيقع مع حلقة التشخيص الـ40."""
+    with LAW_LOCK:
+        items = STORE.data.get("law_q")
+        if not isinstance(items, list):
+            items = []
+        norm = core.norm(text or "")
+        hit = None
+        for it in reversed(items):
+            if it.get("state") == "open" and core.norm(it.get("text") or "") == norm:
+                hit = it
+                break
+        if hit is not None:
+            hit["ask_n"] = n
+            hit["last_ts"] = _law_now()
+        else:
+            hit = {"id": "law-" + uuid.uuid4().hex[:8], "ts": _law_now(), "k": kind,
+                   "text": (text or "")[:300], "ask_n": n, "state": "open"}
+            items.append(hit)
+        STORE.data["law_q"] = items[-LAW_Q_MAX:]
+        return dict(hit)
+
+
+def law_open() -> list:
+    return [dict(it) for it in (STORE.data.get("law_q") or [])
+            if it.get("state") == "open"]
+
+
+def law_key() -> str:
+    """مفتاح الطلبات: مشتق من أسرار الخدمة، فمحدش يوصله من غير التوكن."""
+    raw = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or ""
+    return hashlib.sha256(("law-answer|" + raw).encode()).hexdigest()[:32]
+
+
+def tg_send(text: str) -> None:
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat = STORE.data.get("owner_id") or OWNER_ID
+    data = urllib.parse.urlencode({"chat_id": chat, "text": text}).encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendMessage",
+                                 data=data)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        json.loads(resp.read().decode())
+
+
+def save_now() -> bool:
+    """حفظ فوري من غير event loop — الطلب جاي من ثريد الـ HTTP."""
+    if not STORE.remote:
+        return False
+    payload = json.dumps(["SET", STORE.key,
+                          json.dumps(STORE.data, ensure_ascii=False)]).encode()
+    req = urllib.request.Request(
+        STORE.url, data=payload,
+        headers={"Authorization": f"Bearer {STORE.token}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.loads(resp.read().decode()).get("result") == "OK"
+
+
+def law_close(ident: str = "", question: str = "", answer: str = "") -> dict:
+    """يقفل سؤال قانون: يبعت الجواب لهيما، ويحوّل الحالة لـ answered بتوقيت."""
+    answer = (answer or "").strip()
+    if not answer:
+        return {"ok": False, "error": "answer مطلوب"}
+    with LAW_LOCK:
+        items = STORE.data.get("law_q") or []
+        hit = None
+        if ident:
+            hit = next((it for it in items if it.get("id") == ident), None)
+        elif question:
+            qn = core.norm(question)
+            cands = [it for it in items if it.get("state") == "open"]
+            hit = next((it for it in reversed(cands)
+                        if core.norm(it.get("text") or "") == qn), None)
+            if hit is None:
+                hit = next((it for it in reversed(cands)
+                            if qn and qn in core.norm(it.get("text") or "")), None)
+        if hit is None:
+            return {"ok": False, "error": "مفيش سؤال مطابق"}
+        if hit.get("state") == "answered":
+            return {"ok": True, "id": hit["id"], "state": "answered", "already": True,
+                    "answered_at": hit.get("answered_at"), "sent": False}
+        entry = hit
+    send = SEND["fn"] or tg_send
+    try:
+        send(answer)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "id": entry.get("id"), "sent": False,
+                "error": f"send failed: {exc!r}"}
+    with LAW_LOCK:
+        entry["state"] = "answered"
+        entry["answered_at"] = _law_now()
+        entry["answer"] = answer[:1000]
+        for d in (STORE.data.get("diag") or []):
+            if (d.get("k") in ("law_update", "law_unknown")
+                    and d.get("state") == "open"
+                    and d.get("text") == entry.get("text")):
+                d["state"] = "answered"
+                d["answered_at"] = entry["answered_at"]
+    return {"ok": True, "id": entry["id"], "state": "answered",
+            "answered_at": entry["answered_at"], "sent": True, "already": False}
+
+
 async def send_law(update, uid: int, key: str, text: str = "") -> None:
     """يطلع الجواب من الجدول، ولو الرقم محتاج مراجعة يحوّل لسؤال."""
     if key in FACTS and facts_answer(key) is None:
@@ -1402,6 +1517,10 @@ async def law_handoff(update, uid: int, text: str, kind: str = "law_unknown",
         msg = ("مش متأكد من ده، بسأل وأرد عليك. مش هأجاوب من غير النص ورقم المادة، "
                "ومش هخمّن." if first else
                "لسه بسأل على السؤال ده، لسه مفيش رد أكيد. أول ما أعرف هكتبهولك هنا.")
+    try:
+        law_log(kind, text or "", n)
+    except Exception:  # noqa: BLE001
+        log.exception("law_log failed")
     try:
         diag_add(kind, text=(text or "")[:300], ask_n=n, state="open", out=[msg])
     except Exception:  # noqa: BLE001
@@ -2837,7 +2956,21 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 # صفحة الصحة (Render محتاج بورت مفتوح)
 # ---------------------------------------------------------------------------
 class HealthHandler(BaseHTTPRequestHandler):
+    def _json(self, code: int, obj) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self):
+        path = (self.path or "").split("?")[0]
+        if path == "/law/flags":
+            if self.headers.get("X-Law-Key", "") != law_key():
+                return self._json(403, {"ok": False, "error": "bad key"})
+            op = law_open()
+            return self._json(200, {"ok": True, "open": len(op), "flags": op})
         store = "store=on" if STORE.remote else "store=off"
         body = f"salary bot is alive | {store} | days={len(STORE.data.get('days', {}))}".encode()
         self.send_response(200)
@@ -2845,6 +2978,27 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        path = (self.path or "").split("?")[0]
+        if path != "/law/answer":
+            return self._json(404, {"ok": False, "error": "not found"})
+        if self.headers.get("X-Law-Key", "") != law_key():
+            return self._json(403, {"ok": False, "error": "bad key"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            payload = json.loads((self.rfile.read(n) or b"{}").decode() or "{}")
+        except Exception:  # noqa: BLE001
+            return self._json(400, {"ok": False, "error": "bad json"})
+        res = law_close(payload.get("id", ""), payload.get("question", ""),
+                        payload.get("answer", ""))
+        if res.get("ok"):
+            try:
+                res["saved"] = save_now()
+            except Exception as exc:  # noqa: BLE001
+                res["saved"] = False
+                res["save_error"] = repr(exc)[:200]
+        return self._json(200 if res.get("ok") else 400, res)
 
     def log_message(self, *args):
         pass
