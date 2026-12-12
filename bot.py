@@ -256,8 +256,12 @@ def hist_of(uid: int):
 
 
 def push_screen(uid: int, screen) -> None:
-    """كل شاشة بتترسم بتتسجل في التاريخ وقت رسمها بالظبط."""
+    """كل شاشة بتتسجل وقت رسمها. شاشة أنواع اليوم مبتتسجلش: مش وجهة رجوع."""
+    if (screen or {}).get("kind") == "day_types":
+        return
     hist = hist_of(uid)
+    if not hist and (screen or {}).get("kind") != "main":
+        hist.append({"kind": "main"})
     if not hist or hist[-1] != screen:
         hist.append(screen)
         del hist[:-NAV_MAX]
