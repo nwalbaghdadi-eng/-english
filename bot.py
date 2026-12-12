@@ -149,16 +149,37 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def errand_markup(day: str) -> InlineKeyboardMarkup:
-    """بنود المأمورية بعد ما اسمها يتكتب، وتحتهم رجوع، وتعديل/حذف الاسم."""
+def errand_rows(day: str) -> list:
+    """بنود المأمورية وتحتهم رجوع — من غير صف تعديل/حذف الاسم."""
     node, _ = find_button("work", ["errand"])
     rows = [[InlineKeyboardButton(sub["label"],
                                   callback_data=f"nats:{day}:work:errand.{sub['code']}")]
             for sub in (node.get("subs") or [])]
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
+    return rows
+
+
+def errand_markup(day: str) -> InlineKeyboardMarkup:
+    """بنود المأمورية بعد ما اسمها يتكتب، وتحتهم رجوع، وتعديل/حذف الاسم."""
+    rows = errand_rows(day)
     rows.append([InlineKeyboardButton(ACTION_EDIT, callback_data=f"act:edit:{day}"),
                  InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")])
     return InlineKeyboardMarkup(rows)
+
+
+def menu_rows_for(day: str, owner) -> list:
+    """أزرار القائمة اللي هو جواها، عشان تفضل ظاهرة بعد أي حفظ.
+
+    من غير سطر «رجوع» بتاعها: صف الإجراءات تحت فيه رجوع بالفعل.
+    """
+    if (owner or {}).get("kind") != "nature":
+        return []
+    key = owner.get("key") or "work"
+    path = owner.get("path") or []
+    rows = errand_rows(day) if path == ["errand"] else \
+        [list(r) for r in nature_submenu(day, key, path).inline_keyboard]
+    return [r for r in rows
+            if not (len(r) == 1 and (getattr(r[0], "callback_data", "") or "").startswith("bk:"))]
 
 
 def errand_name(day: str) -> str:
@@ -359,10 +380,13 @@ def mark_inner(uid: int) -> None:
 
 
 def saved_markup(day: str, uid: int = None) -> InlineKeyboardMarkup:
-    """صف الإجراءات، وبيعلم إننا جوه اليوم (مش على أزراره)."""
+    """بعد أي حفظ: أزرار القائمة اللي هو جواها، وتحتهم صف الإجراءات."""
     uid = uid or OWNER_ID
     mark_inner(uid)
-    return InlineKeyboardMarkup(action_rows(day))
+    st = state_of(STORE.data, uid)
+    rows = menu_rows_for(day, st.get("owner") or {})
+    rows += action_rows(day)
+    return InlineKeyboardMarkup(rows)
 
 
 def day_entry_markup(day: str) -> InlineKeyboardMarkup:
@@ -964,10 +988,12 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
                 "لم أجد مبلغًا في الرسالة. اكتب المبلغ، أو كل توصيلة وتكلفتها.")
             return True
         now = dt.datetime.now().isoformat(timespec="seconds")
+        is_transport = (pending.get("note") or "مواصلات") == "مواصلات"
+        cat = "work" if is_transport else "errand"
         entries = [{
             "id": "e-" + os.urandom(4).hex(),
             "type": core.EXPENSE,
-            "cat": "work",
+            "cat": cat,
             "value": v,
             "unit": "money",
             "note": d[:120],
@@ -979,10 +1005,15 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         total = sum(v for _, v in pairs)
         body = "\n".join(core.entry_line(e) for e in entries)
-        await update.effective_message.reply_text(
-            f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج",
-            reply_markup=saved_markup(day, uid),
-        )
+        if is_transport:
+            text = f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج"
+        elif len(entries) == 1:
+            text = (f"✅ مصروف المأمورية: {core.money(total)} ج — {entries[0]['note']}"
+                    if entries[0]["note"] else f"✅ مصروف المأمورية: {core.money(total)} ج")
+        else:
+            text = (f"✅ مصروف المأمورية: {core.money(total)} ج\n"
+                    + "\n".join(f"• {e['note']} {core.money(e['value'])} ج" for e in entries))
+        await update.effective_message.reply_text(text, reply_markup=saved_markup(day, uid))
         return True
 
     if kind == "setting":
