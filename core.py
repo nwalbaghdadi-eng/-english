@@ -704,6 +704,8 @@ def entry_line(e) -> str:
     note = re.sub(r"^(و\s*)", "", note)
     if typ == EXPENSE:
         cat = CATS.get(e.get("cat") or "other", CATS["other"])
+        if (e.get("cat") or "") == "work" and "مواصلات" in norm(note):
+            return f"• مواصلات اليوم {money(v)} ج"
         return f"• {cat} {money(v)} ج" + (f" — {note}" if note else "")
     if typ in (INCOME, BONUS, DEDUCTION, ADVANCE, CUSTODY):
         return f"• {LABELS[typ]} {money(v)} ج" + (f" — {note}" if note else "")
@@ -761,6 +763,11 @@ def day_summary(ledger, day: str) -> str:
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
         if t.get("exp_errand"):
             lines.append(f"منه مأمورية: {money(t['exp_errand'])} ج")
+        if t.get("exp_work"):
+            lines.append(f"منه مواصلات اليوم: {money(t['exp_work'])} ج")
+        rest = t[EXPENSE] - (t.get("exp_errand") or 0.0) - (t.get("exp_work") or 0.0)
+        if rest > 0.005:
+            lines.append(f"منه باقي: {money(rest)} ج")
         lines.append("")
     others = [e for e in entries
               if e["type"] != EXPENSE and e["type"] not in (ADVANCE, CUSTODY)]
