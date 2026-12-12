@@ -38,7 +38,7 @@ LABELS = {
     CUSTODY: "عهدة",
 }
 
-CATS = {"home": "المنزل", "work": "العمل", "other": "أخرى"}
+CATS = {"home": "المنزل", "work": "العمل", "errand": "مأمورية", "other": "أخرى"}
 
 # الوحدة اللي بنخزن بيها كل نوع
 UNIT = {
@@ -535,6 +535,7 @@ def day_totals(ledger, day: str):
     t = {k: 0.0 for k in LABELS}
     t["exp_home"] = 0.0
     t["exp_work"] = 0.0
+    t["exp_errand"] = 0.0
     t["exp_other"] = 0.0
     for e in ledger.get("days", {}).get(day, {}).get("entries", []):
         typ = e["type"]
@@ -547,7 +548,7 @@ def day_totals(ledger, day: str):
 
 def range_totals(ledger, start: dt.date, end: dt.date):
     t = {k: 0.0 for k in LABELS}
-    t["exp_home"] = t["exp_work"] = t["exp_other"] = 0.0
+    t["exp_home"] = t["exp_work"] = t["exp_errand"] = t["exp_other"] = 0.0
     for day, info in ledger.get("days", {}).items():
         try:
             d = dt.date.fromisoformat(day)
@@ -641,6 +642,8 @@ def day_summary(ledger, day: str) -> str:
         lines.append("خرج:")
         lines += [entry_line(e) for e in exp]
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
+        if t.get("exp_errand"):
+            lines.append(f"منه مأمورية: {money(t['exp_errand'])} ج")
         lines.append("")
     others = [e for e in entries
               if e["type"] != EXPENSE and e["type"] not in (ADVANCE, CUSTODY)]
@@ -684,7 +687,8 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
     lines.append("")
     if t[EXPENSE]:
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
-        for k, name in (("exp_home", "المنزل"), ("exp_work", "العمل"), ("exp_other", "أخرى")):
+        for k, name in (("exp_home", "المنزل"), ("exp_work", "العمل"),
+                        ("exp_errand", "مأمورية"), ("exp_other", "أخرى")):
             if t[k]:
                 lines.append(f"  - {name}: {money(t[k])} ج")
     if t[INCOME]:
