@@ -181,14 +181,14 @@ def saved_markup(day: str) -> InlineKeyboardMarkup:
 
 
 def day_entry_markup(day: str) -> InlineKeyboardMarkup:
-    """اللي بيظهر لما يفتح يوم: أنواع اليوم، أو أزرار نوعه، أو صف الإجراءات."""
+    """أزرار اليوم نفسه. سؤال نوع اليوم مبيظهرش غير من «سجل»."""
     info = STORE.data.get("days", {}).get(day) or {}
     key = info.get("nature")
     if key in NATURES and NATURES[key]["subs"]:
         return nature_submenu(day, key)
     if key in NATURES:
         return InlineKeyboardMarkup(action_rows(day))
-    return nature_keyboard(day)
+    return InlineKeyboardMarkup(action_rows(day))
 
 
 def welcome_text(today=None) -> str:
@@ -915,8 +915,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await STORE.save()
         d = dt.date.fromisoformat(day)
         await query.message.reply_text(
-            f"{core.fmt_day(d)}\nما نوع هذا اليوم؟",
-            reply_markup=day_entry_markup(day),
+            (f"{core.fmt_day(d)}\nاختر من الأزرار، أو اكتب كما تريد."
+             if (STORE.data.get("days", {}).get(day) or {}).get("nature") in NATURES
+             else f"{core.fmt_day(d)}\nلم يُحدد نوع هذا اليوم بعد. اضغط «سجل» لتسجيله."),
+            reply_markup=(day_entry_markup(day)
+                          if (STORE.data.get("days", {}).get(day) or {}).get("nature") in NATURES
+                          else menu()),
         )
         return
 
@@ -930,13 +934,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
             return
         if what == "back":
-            info = STORE.data.get("days", {}).get(day) or {}
-            key = info.get("nature")
-            if key in NATURES and NATURES[key]["subs"]:
-                await query.message.reply_text(f"{NATURES[key]['label']} — ما البنود؟",
-                                               reply_markup=nature_submenu(day, key))
-            else:
-                await query.message.reply_text("ما نوع هذا اليوم؟", reply_markup=nature_keyboard(day))
+            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
             return
         if what == "del":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
