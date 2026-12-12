@@ -1140,15 +1140,25 @@ LAW = {
         "words": ["جزاء", "جزاءات", "خصم", "عقاب", "انذار", "إنذار", "خصموا"],
     },
     "minwage": {
-        "title": "الحد الأدنى للأجور",
+        "title": "الحد الأدنى لأجور القطاع الخاص",
         "article": "",
         "quote": "",
-        "note": ("الحد الأدنى للأجور مش رقم ثابت في قانون العمل نفسه: بيتحدد بقرارات "
-                 "المجلس القومي للأجور، وبيتغير من وقت للتاني. مش هأكد لك رقم من غير "
-                 "ما أراجعه، ومش هخمّن. لو محتاج الرقم النافذ دلوقتي، اطلبه من هيما "
-                 "وهو يجيبه من مصدر رسمي وأنا أضيفه هنا."),
         "words": ["الحد الادنى", "الحد الأدنى", "حد الادنى", "اقل اجر", "أقل أجر",
                   "الحد الادنى للاجور", "الحد الأدنى للأجور", "minimum wage"],
+    },
+    "minhour": {
+        "title": "الحد الأدنى لأجر الساعة",
+        "article": "",
+        "quote": "",
+        "words": ["اجر الساعة", "أجر الساعة", "الحد الادنى للساعة", "الحد الأدنى للساعة",
+                  "بالساعة", "ساعة عمل", "العمل المؤقت", "part time", "بارت تايم"],
+    },
+    "periodic": {
+        "title": "العلاوة الدورية السنوية",
+        "article": "",
+        "quote": "",
+        "words": ["العلاوة الدورية", "العلاوة السنوية", "علاوة دورية", "علاوة سنوية",
+                  "الزيادة السنوية", "العلاوة"],
     },
     "penalty_rules": {
         "title": "قواعد توقيع الجزاء",
@@ -1162,10 +1172,124 @@ LAW = {
 VERSION_LINE = "📅 النسخة: النص المنشور في الجريدة الرسمية 3 مايو 2025، نافذ من 1 سبتمبر 2025."
 CAVEAT = ("⚠️ لسه مش متأكد من أي تعديل على المواد بعد كده، ولا من اللائحة التنفيذية "
           "(صدرت قرارات وزارية تنفيذية في 2025 و2026). راجع المصدر قبل ما تعتمد على رقم.")
+FACTS = {
+    "minwage": {
+        "title": "الحد الأدنى لأجور القطاع الخاص",
+        "unit": "جنيه في الشهر",
+        "checked_on": "2026-12-12",
+        "source": "https://www.sis.gov.eg/Story/297809/",
+        "source_note": "هيئة الاستعلامات — قرار المجلس القومي للأجور (فبراير 2025)",
+        "values": [
+            {"value": 7000, "effective_from": "2025-03-01",
+             "note": "قرار المجلس القومي للأجور 9 فبراير 2025، وكتاب دوري وزارة العمل 2/2025",
+             "source": "https://www.sis.gov.eg/Story/297809/"},
+            {"value": 8500, "effective_from": "2027-01-01",
+             "note": "قرار المجلس القومي للأجور 15 نوفمبر 2026",
+             "source": "https://mped.gov.eg/singlenews?id=6009"},
+        ],
+        "caveat": ("عضو المجلس القومي للأجور علاء السقطي قال إن الـ8500 بتشمل "
+                   "الانتقالات والوجبات. ده كلام عضو في المجلس، مش نص القرار نفسه، "
+                   "فاعتبره ملاحظة مش جزء من الرقم."),
+    },
+    "minhour": {
+        "title": "الحد الأدنى لأجر الساعة (العمل المؤقت والجزئي)",
+        "unit": "جنيه في الساعة",
+        "checked_on": "2026-12-12",
+        "source": "https://mped.gov.eg/singlenews?id=6009",
+        "source_note": "قرار المجلس القومي للأجور (نوفمبر 2026)",
+        "values": [
+            {"value": 34, "effective_from": "2027-01-01",
+             "note": "قرار المجلس القومي للأجور 15 نوفمبر 2026 — صافي أجر الساعة",
+             "source": "https://www.maspero.eg/tv/2026/11/17/1006327/"},
+        ],
+        "caveat": "الأجر صافي، وبيتقاس على ساعات العمل الفعلية.",
+    },
+    "periodic": {
+        "title": "الحد الأدنى للعلاوة الدورية السنوية",
+        "unit": "جنيه في الشهر",
+        "checked_on": "2026-12-12",
+        "source": "https://mped.gov.eg/singlenews?id=6009",
+        "source_note": "قرار المجلس القومي للأجور (نوفمبر 2026)",
+        "values": [
+            {"value": 350, "effective_from": "2027-01-01",
+             "note": "قرار المجلس القومي للأجور 15 نوفمبر 2026 — أقل علاوة دورية سنوية",
+             "source": "https://www.almasryalyoum.com/news/details/4411294"},
+        ],
+        "caveat": "",
+    },
+}
+FACT_STALE_DAYS = 60
+AR_MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+             "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
+
+
+def _num(v) -> str:
+    v = float(v or 0)
+    return f"{int(round(v)):,}" if abs(v - round(v)) < 0.01 else f"{v:,.2f}"
+
+
+def _ar_date(iso: str) -> str:
+    try:
+        y, m, d = [int(x) for x in iso.split("-")]
+        return f"{d} {AR_MONTHS[m - 1]} {y}"
+    except Exception:
+        return iso
+
+
+def fact_in_force(key: str, today=None):
+    today = today or core.today_cairo()
+    cur = None
+    for v in sorted(FACTS[key]["values"], key=lambda x: x["effective_from"]):
+        if dt.date.fromisoformat(v["effective_from"]) <= today:
+            cur = v
+    return cur
+
+
+def fact_is_stale(key: str, today=None) -> bool:
+    today = today or core.today_cairo()
+    return (today - dt.date.fromisoformat(FACTS[key]["checked_on"])).days > FACT_STALE_DAYS
+
+
+def facts_answer(key: str, today=None):
+    """الرد من جدول الأرقام المثبتة. None لو الرقم محتاج مراجعة."""
+    f = FACTS[key]
+    today = today or core.today_cairo()
+    if fact_is_stale(key, today):
+        return None
+    cur = fact_in_force(key, today)
+    lines = [f"⚖️ {f['title']}", ""]
+    if cur:
+        lines.append(f"{_num(cur['value'])} {f['unit']}")
+        lines.append(f"نافذ من {_ar_date(cur['effective_from'])}.")
+        if cur.get("note"):
+            lines.append(cur["note"])
+    else:
+        lines.append("مفيش رقم نافذ دلوقتي.")
+    nxt = [v for v in f["values"]
+           if dt.date.fromisoformat(v["effective_from"]) > today]
+    if nxt:
+        v = min(nxt, key=lambda x: x["effective_from"])
+        lines += ["", f"واللي بعده: {_num(v['value'])} {f['unit']} "
+                      f"من {_ar_date(v['effective_from'])}."]
+        if v.get("note"):
+            lines.append(v["note"])
+    if f.get("caveat"):
+        lines += ["", "⚠️ " + f["caveat"]]
+    lines += ["", "المصدر (افتحه وتأكد):", f["source"]]
+    for v in ([cur] + nxt):
+        src = (v or {}).get("source")
+        if src and src not in lines:
+            lines.append(src)
+    lines += ["", DISCLAIMER]
+    return "\n".join(lines)
+
+
 DISCLAIMER = "دي معلومة من نص القانون مش استشارة قانونية."
 
 
 def law_answer(key):
+    if key in FACTS:
+        return facts_answer(key)
     item = LAW[key]
     head = f"⚖️ {item['title']}\n"
     head += (f"المادة ({item['article']}) — {LAW_NAME}\n" if item.get("article")
@@ -1204,6 +1328,9 @@ def looks_like_question(text: str) -> bool:
     if "؟" in raw or "?" in raw:
         return True
     n = core.norm(raw)
+    if any(core.norm(w) in n for w in ("ازاي", "إزاي", "ازاى", "بتتحسب",
+                                       "بيتحسب", "بتتحدد", "بيتحدد")):
+        return True
     return any(n.startswith(core.norm(w)) for w in _Q_START)
 
 
@@ -1245,7 +1372,18 @@ def mentions_law(text: str) -> bool:
     return any(core.norm(w) in n for w in _LAW_VOCAB)
 
 
-async def law_handoff(update, uid: int, text: str, kind: str = "law_unknown") -> None:
+async def send_law(update, uid: int, key: str, text: str = "") -> None:
+    """يطلع الجواب من الجدول، ولو الرقم محتاج مراجعة يحوّل لسؤال."""
+    if key in FACTS and facts_answer(key) is None:
+        await law_handoff(update, uid, text, kind="law_unknown",
+                          override="الرقم اللي عندي محتاج مراجعة، بسأل وأرد عليك. "
+                                   "مش هأديك رقم قديم.")
+        return
+    await update.effective_message.reply_text(law_answer(key), reply_markup=menu())
+
+
+async def law_handoff(update, uid: int, text: str, kind: str = "law_unknown",
+                      override: str = "") -> None:
     """سؤال مش موجود في الجدول: يتسجل، ويتقال له إنه بيسأل — مفيش تخمين."""
     st = state_of(STORE.data, uid)
     prev = st.get("law_ask") or {}
@@ -1254,7 +1392,9 @@ async def law_handoff(update, uid: int, text: str, kind: str = "law_unknown") ->
                      "ts": dt.datetime.now().isoformat(timespec="seconds"),
                      "text": (text or "")[:200]}
     first = n == 1
-    if kind == "law_update":
+    if override and first:
+        msg = override
+    elif kind == "law_update":
         msg = ("بسال وباجيلك. مش هقولك فيه تحديث ولا لأ من غير ما أراجع المصادر، "
                "ولا هخمّن." if first else
                "لسه بسأل على التحديثات، لسه مفيش رد أكيد. أول ما أعرف هكتبهولك هنا.")
@@ -1263,7 +1403,7 @@ async def law_handoff(update, uid: int, text: str, kind: str = "law_unknown") ->
                "ومش هخمّن." if first else
                "لسه بسأل على السؤال ده، لسه مفيش رد أكيد. أول ما أعرف هكتبهولك هنا.")
     try:
-        diag_add(kind, text=(text or "")[:300], ask_n=n, out=[msg])
+        diag_add(kind, text=(text or "")[:300], ask_n=n, state="open", out=[msg])
     except Exception:  # noqa: BLE001
         pass
     await STORE.save()
@@ -1281,6 +1421,10 @@ def is_law_question(text: str) -> bool:
 
 def law_match(text):
     n = core.norm(text)
+    if "علاو" in n:
+        return "periodic"
+    if ("ساعه" in n or "ساعة" in n) and ("اجر" in n or "الادني" in n or "الادنى" in n):
+        return "minhour"
     best, score = None, 0
     for key, item in LAW.items():
         s = sum(1 for w in item["words"] if core.norm(w) in n)
@@ -1869,7 +2013,7 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text.startswith("⚖️") or "قانون" in text:
         key = law_match(text)
         if key and len(core.norm(text)) > 12:
-            await update.effective_message.reply_text(law_answer(key), reply_markup=menu())
+            await send_law(update, uid, key, text)
         else:
             await update.effective_message.reply_text(
                 "تحت أي بند؟ كل إجابة بتيجي برقم المادة ولينك تتأكد منه.",
@@ -1886,7 +2030,7 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         key = law_match(text)
         if key:
-            await update.effective_message.reply_text(law_answer(key), reply_markup=menu())
+            await send_law(update, uid, key, text)
             return
         if mentions_law(text):
             await law_handoff(update, uid, text, kind="law_unknown")
@@ -2522,7 +2666,11 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if key in LAW:
             mark_inner(uid)
             await STORE.save()
-            await query.message.reply_text(law_answer(key))
+            if key in FACTS and facts_answer(key) is None:
+                await query.message.reply_text(
+                    "الرقم اللي عندي محتاج مراجعة، بسأل وأرد عليك. مش هأديك رقم قديم.")
+            else:
+                await query.message.reply_text(law_answer(key))
         return
 
     if data.startswith("q:"):
