@@ -88,6 +88,7 @@ NATURES = {
              "note": "بونص الوجبة"},
             {"label": "عهدة", "code": "custody", "action": "amount", "type": core.CUSTODY,
              "note": "عهدة"},
+            {"label": "حساب المأمورية", "code": "errand_total", "action": "total"},
         ]},
         {"label": "تأخير",      "code": "lateness",   "action": "arrival"},
         {"label": "إذن",        "code": "permission", "action": "entry", "type": core.PERMISSION},
@@ -814,6 +815,21 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         d = core.day_hint(text, today) or base
         by_day.setdefault(d.isoformat(), []).append(e)
 
+    dups = []
+    for day_key in list(by_day):
+        kept = []
+        for e in by_day[day_key]:
+            hit = existing_match(day_key, e.get("type"), e.get("value"),
+                                 e.get("note"), e.get("cat"))
+            if hit:
+                dups.append(hit)
+            else:
+                kept.append(e)
+        by_day[day_key] = kept
+    by_day = {k: v for k, v in by_day.items() if v}
+    if dups:
+        await update.effective_message.reply_text("\n".join(dup_text(x) for x in dups))
+
     if by_day:
         for day_key, items in by_day.items():
             core.add_entries(STORE.data, day_key, items)
@@ -831,7 +847,7 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         await ask_next_question(update.effective_chat, uid)
         return
 
-    if not by_day and not unclear:
+    if not by_day and not unclear and not dups:
         await update.effective_message.reply_text(
             "مش لاقي في الكلام حاجة أسجلها 🤔\n"
             "جرب: \"صرفت 50 ع الغدا\" أو \"اتأخرت ربع ساعة\"."
@@ -847,6 +863,14 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         val = core.find_value(text, pending.get("type", core.EXPENSE))[0]
         if val is None:
             await update.effective_message.reply_text("اكتب الرقم بس، مثلاً 150")
+            return True
+        day_k = pending["day"]
+        dup = existing_match(day_k, pending["type"], val, pending.get("clause") or "")
+        if dup:
+            st.pop("pending", None)
+            await STORE.save()
+            await update.effective_message.reply_text(
+                dup_text(dup), reply_markup=InlineKeyboardMarkup(menu_rows_for(day_k, st.get("owner") or {})))
             return True
         entry = {
             "id": "e-" + os.urandom(4).hex(),
@@ -936,6 +960,14 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         if val is None:
             await update.effective_message.reply_text("اكتب المبلغ بس، مثلاً 150")
             return True
+        dup = existing_match(pending.get("day"), core.DEDUCTION, val, text or "")
+        if dup:
+            st.pop("pending", None)
+            await STORE.save()
+            await update.effective_message.reply_text(
+                dup_text(dup),
+                reply_markup=InlineKeyboardMarkup(menu_rows_for(pending.get("day"), st.get("owner") or {})))
+            return True
         st["pending"] = {"kind": "deduction_reason", "day": pending.get("day"), "value": val,
                          "src": pending.get("src") or ""}
         await STORE.save()
@@ -987,6 +1019,14 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
                 "src": pending.get("src") or "",
                 "at": dt.datetime.now().isoformat(timespec="seconds"),
             }
+            dup = existing_match(day, core.LATENESS, late, f"الوصول {hm}")
+            if dup:
+                st.pop("pending", None)
+                await STORE.save()
+                await update.effective_message.reply_text(
+                    dup_text(dup),
+                    reply_markup=InlineKeyboardMarkup(menu_rows_for(day, st.get("owner") or {})))
+                return True
             core.add_entries(STORE.data, day, [entry])
             st["last_item"] = {"kind": "entry", "day": day}
             await STORE.save()
@@ -1017,6 +1057,22 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         now = dt.datetime.now().isoformat(timespec="seconds")
         is_transport = (pending.get("note") or "مواصلات") == "مواصلات"
         cat = "work" if is_transport else "errand"
+        dups = []
+        fresh_pairs = []
+        for d, v in pairs:
+            hit = existing_match(day, core.EXPENSE, v, d, cat)
+            if hit:
+                dups.append(hit)
+            else:
+                fresh_pairs.append((d, v))
+        pairs = fresh_pairs
+        if not pairs:
+            st.pop("pending", None)
+            await STORE.save()
+            await update.effective_message.reply_text(
+                "\n".join(dup_text(x) for x in dups),
+                reply_markup=InlineKeyboardMarkup(menu_rows_for(day, st.get("owner") or {})))
+            return True
         entries = [{
             "id": "e-" + os.urandom(4).hex(),
             "type": core.EXPENSE,
@@ -1033,6 +1089,8 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         total = sum(v for _, v in pairs)
         body = "\n".join(core.entry_line(e) for e in entries)
+        if dups:
+            body = "\n".join(dup_text(x) for x in dups) + "\n\n" + body
         if is_transport:
             text = f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج"
         elif len(entries) == 1:
@@ -1405,6 +1463,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if sub.get("action") == "errand":
             await open_errand(query.message, uid, day)
             return
+        if sub.get("action") == "total":
+            set_screen(uid, {"kind": "nature", "day": day, "key": key, "path": codes[:-1] or []})
+            await STORE.save()
+            await query.message.reply_text(errand_total_answer(STORE.data, day),
+                                           reply_markup=InlineKeyboardMarkup(errand_rows(day)))
+            return
         if sub.get("action") == "menu":
             push_screen(uid, {"kind": "nature", "day": day, "key": key, "path": codes})
             await STORE.save()
@@ -1704,6 +1768,32 @@ _Q_WORDS = ["كام", "مجموع", "الحساب", "اجمالي", "قد ايه
 _ERRAND_TOTAL_WORDS = ("مجموع", "حساب", "صرفت", "تكلفه", "تكلفة", "اجمالي", "إجمالي")
 
 
+def existing_match(day: str, typ: str, value: float, note: str = "", cat: str = None):
+    """نفس البند بنفس المبلغ على نفس اليوم؟ (نوع + مبلغ + وصف)"""
+    n = core.norm(note or "")
+    for e in STORE.data.get("days", {}).get(day, {}).get("entries") or []:
+        if e.get("type") != typ:
+            continue
+        try:
+            if abs(float(e.get("value") or 0) - float(value)) > 0.001:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if cat is not None and (e.get("cat") or "") != (cat or ""):
+            continue
+        if n and core.norm(e.get("note") or "") != n:
+            continue
+        return e
+    return None
+
+
+def dup_text(dup) -> str:
+    when = (dup.get("at") or "")[11:16]
+    return (f"⚠️ الرقم ده متسجل قبل كده النهارده: "
+            f"{core.entry_line(dup).lstrip('• ').strip()} ({when}).\n"
+            "مش هسجله تاني.")
+
+
 def is_errand_total_question(text: str) -> bool:
     """«مجموع المأمورية» / «حساب المأمورية كام» — سؤال عن حساب المأمورية نفسها."""
     raw = (text or "").strip()
@@ -1720,7 +1810,8 @@ def errand_total_answer(ledger, day: str) -> str:
     info = ledger.get("days", {}).get(day) or {}
     entries = info.get("entries") or []
     name = (info.get("errand_name") or "").strip()
-    buckets = {"expense": 0.0, "bonus": 0.0, "gratuity": 0.0, "meal": 0.0, "custody": 0.0}
+    buckets = {"expense": 0.0, "transport": 0.0, "bonus": 0.0,
+               "gratuity": 0.0, "meal": 0.0, "custody": 0.0}
     for e in entries:
         src = e.get("src") or ""
         note = (e.get("note") or "").strip()
@@ -1728,6 +1819,8 @@ def errand_total_answer(ledger, day: str) -> str:
         val = float(e.get("value") or 0)
         if src == "errand.errand_cost" or (typ == core.EXPENSE and e.get("cat") == "errand"):
             buckets["expense"] += val
+        elif typ == core.EXPENSE:
+            buckets["transport"] += val
         elif src == "errand.bonus" or typ == core.BONUS:
             buckets["bonus"] += val
         elif src == "errand.gratuity" or (typ == core.INCOME and "اكراميه" in core.norm(note)):
@@ -1736,13 +1829,14 @@ def errand_total_answer(ledger, day: str) -> str:
             buckets["meal"] += val
         elif src == "errand.custody" or typ == core.CUSTODY:
             buckets["custody"] += val
-    if not name and not any(buckets.values()):
+    if not name and not any(v for k, v in buckets.items() if k != "transport"):
         return ("مفيش مأمورية متسجلة على اليوم ده.\n"
                 "اكتب اسم المأمورية الأول من زرار مأمورية، وأنا أحسبلك حسابها.")
     d = dt.date.fromisoformat(day)
     head = f"🧾 حساب المأمورية: {name}" if name else "🧾 حساب المأمورية"
     lines = [head + f" — {core.fmt_day(d)}", ""]
     lines.append(f"مصروف المأمورية: {core.money(buckets['expense'])} ج")
+    lines.append(f"مواصلات اليوم: {core.money(buckets['transport'])} ج")
     lines.append(f"بونص: {core.money(buckets['bonus'])} ج")
     lines.append(f"إكرامية: {core.money(buckets['gratuity'])} ج")
     lines.append(f"بونص الوجبة: {core.money(buckets['meal'])} ج")
@@ -1751,8 +1845,9 @@ def errand_total_answer(ledger, day: str) -> str:
     inn = buckets["bonus"] + buckets["gratuity"] + buckets["meal"]
     lines.append("")
     lines.append(f"اللي دخل: {core.money(inn)} ج")
-    lines.append(f"اللي خرج: {core.money(buckets['expense'])} ج")
-    net = inn - buckets["expense"]
+    out = buckets["expense"] + buckets["transport"]
+    lines.append(f"اللي خرج: {core.money(out)} ج")
+    net = inn - out
     lines.append(f"الصافي: {'زيادة' if net >= 0 else 'ناقص'} {core.money(abs(net))} ج")
     return "\n".join(lines)
 
