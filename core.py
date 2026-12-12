@@ -704,7 +704,9 @@ def entry_line(e) -> str:
     note = re.sub(r"^(و\s*)", "", note)
     if typ == EXPENSE:
         cat = CATS.get(e.get("cat") or "other", CATS["other"])
-        if (e.get("cat") or "") == "work" and "مواصلات" in norm(note):
+        if (e.get("cat") or "") == "work":
+            if note and norm(note) not in ("مواصلات", ""):
+                return f"• مواصلات اليوم — {note} {money(v)} ج"
             return f"• مواصلات اليوم {money(v)} ج"
         return f"• {cat} {money(v)} ج" + (f" — {note}" if note else "")
     if typ in (INCOME, BONUS, DEDUCTION, ADVANCE, CUSTODY):
