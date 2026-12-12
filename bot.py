@@ -144,7 +144,7 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(sub["label"],
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"act:back:{day}")])
+        rows.append([InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data=f"act:home:{day}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -214,13 +214,34 @@ def screen_text(screen) -> str:
     return "القائمة الرئيسية."
 
 
+NATURE_ALIASES = {
+    "في الشغل": "work", "الشغل": "work", "شغل": "work", "يوم عمل": "work", "عمل": "work",
+    "work": "work",
+    "ماموريه": "errand", "مأمورية": "errand", "errand": "errand",
+    "اجازه": "leave", "إجازة": "leave", "اجازه عمل": "leave", "إجازة عمل": "leave", "leave": "leave",
+    "غياب": "absent", "غايب": "absent", "absent": "absent",
+    "في المنزل": "home", "المنزل": "home", "البيت": "home", "في البيت": "home", "home": "home",
+}
+
+
+def nature_key_of(info) -> str:
+    """يرجع مفتاح النوع من القيمة المخزنة، مهما كانت صيغتها."""
+    raw = (info or {}).get("nature")
+    if not raw:
+        return ""
+    if raw in NATURES:
+        return raw
+    for probe in (raw, core.norm(raw)):
+        key = NATURE_ALIASES.get(probe.strip())
+        if key:
+            return key
+    return ""
+
+
 def day_screen(day: str):
-    """الشاشة اللي تخص اليوم ده — بتستخدم لما الستاك يبقى فاضي."""
-    info = STORE.data.get("days", {}).get(day) or {}
-    key = info.get("nature")
-    if key in NATURES and NATURES[key]["subs"]:
-        return {"kind": "nature", "day": day, "key": key, "path": []}
-    if key in NATURES:
+    """شاشة اليوم المشتقة من نوعه المخزن. مفيش تاريخ مخزن، مفيش ستاك."""
+    key = nature_key_of(STORE.data.get("days", {}).get(day) or {})
+    if key:
         return {"kind": "nature", "day": day, "key": key, "path": []}
     return {"kind": "day_types", "day": day}
 
@@ -1005,28 +1026,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if what == "home":
             st = state_of(STORE.data, uid)
             st.pop("pending", None)
-            push_screen(uid, {"kind": "main"})
+            st.pop("nav", None)
             await STORE.save()
             await query.message.reply_text("القائمة الرئيسية.", reply_markup=main_inline())
             return
         if what == "back":
             st = state_of(STORE.data, uid)
             st.pop("pending", None)
-            nav = st.setdefault("nav", [])
-            if st.get("in_entry") and nav:
-                screen = nav[-1]          # نفس القائمة اللي أنتجت البند
-            elif len(nav) >= 2:
-                nav.pop()
-                screen = nav[-1]          # مستوى واحد لفوق
-            elif nav:
-                screen = nav[-1]          # مفيش أعمق من كده: يفضل مكانه
-            else:
-                screen = day_screen(day)  # ستاك فاضي (زرار قديم): يفضل في اليوم
-                nav[:] = [screen]
+            st.pop("nav", None)
             st["in_entry"] = False
-            if not nav or nav[-1] != screen:
-                nav.append(screen)
-                del nav[:-NAV_MAX]
+            screen = day_screen(day)      # أزرار اليوم حسب نوعه المخزن
             await STORE.save()
             await query.message.reply_text(screen_text(screen), reply_markup=screen_markup(screen))
             return
