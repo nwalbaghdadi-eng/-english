@@ -618,6 +618,10 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         ])
     if kind == "summary":
         return summary_keyboard()
+    if kind == "settings":
+        return settings_keyboard(STORE.data)
+    if kind == "law":
+        return law_keyboard()
     if kind == "summary_view":
         return summary_view_markup(screen.get("scope") or {})
     if kind == "period_delete":
@@ -680,6 +684,10 @@ def screen_text(screen) -> str:
         return errand_delete_question(day)
     if kind == "summary":
         return "أي ملخص تريد؟"
+    if kind == "settings":
+        return "الإعدادات — اختر ما تريد تغييره:"
+    if kind == "law":
+        return "قانون العمل — اختر البند:"
     if kind == "summary_view":
         return scope_summary_text(screen.get("scope") or {})
     if kind == "period_delete":
@@ -780,9 +788,9 @@ async def go_back(msg, uid: int, day: str = None) -> None:
     شاشة أنواع اليوم وصف الإجراءات مش محطات في المسار.
     """
     st = state_of(STORE.data, uid)
-    st.pop("pending", None)
+    had_prompt = st.pop("pending", None) is not None
     hist = hist_of(uid)
-    if (st.get("where") or "menu") == "inner" and hist:
+    if (had_prompt or (st.get("where") or "menu") == "inner") and hist:
         # سؤال مفتوح فوق شاشة: الرجوع يقفل السؤال ويرجّع نفس الشاشة
         target = next((h for h in reversed(hist)
                        if (h or {}).get("kind") not in BACK_SKIP), None)
@@ -1681,11 +1689,7 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not owner_only(update):
         await deny(update)
         return
-    set_screen(update.effective_user.id, {"kind": "main"})
-    await STORE.save()
-    await update.effective_message.reply_text(
-        "الإعدادات — اختر ما تريد تغييره:", reply_markup=settings_keyboard(STORE.data)
-    )
+    await render_screen(update.effective_message, update.effective_user.id, {"kind": "settings"})
 
 
 async def cmd_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1699,10 +1703,7 @@ async def cmd_law(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text(
-        "قانون العمل — اختر البند:",
-        reply_markup=law_keyboard(),
-    )
+    await render_screen(update.effective_message, update.effective_user.id, {"kind": "law"})
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2150,7 +2151,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     if data.startswith("dyd:"):
-        day = data.split(":", 1)[1]
+        day = data.split(":")[1]
         if not any(day_delete_counts(day)):
             await query.message.reply_text(
                 day_delete_question(day),
@@ -2231,6 +2232,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             info["current_errand"] = eid
             await STORE.save()
         await open_errand(query.message, uid, day)
+        mark_inner(uid)
         return
 
     if data.startswith("natm:"):
@@ -2376,6 +2378,8 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if data.startswith("law:"):
         key = data.split(":", 1)[1]
         if key in LAW:
+            mark_inner(uid)
+            await STORE.save()
             await query.message.reply_text(law_answer(key))
         return
 
