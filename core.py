@@ -631,10 +631,16 @@ def errand_name_of(info, eid: str) -> str:
 
 
 def entry_errand(e, info) -> str:
-    """المأمورية اللي البند ده بتاعها. لو مفيش تعليم وواحدة بس، تبقى بتاعتها."""
+    """المأمورية اللي البند ده بتاعها.
+
+    مواصلات اليوم عمرها ما تبقى تابعة لمأمورية، حتى لو فيه واحدة بس.
+    الشكل القديم (من غير تعليم) بيتحسب لمأمورية اليوم لو كانت واحدة.
+    """
     eid = (e or {}).get("errand") or ""
     if eid:
         return eid
+    if (e or {}).get("type") == EXPENSE and ((e or {}).get("cat") or "") != "errand":
+        return ""
     errands = day_errands(info)
     if len(errands) == 1:
         return errands[0]["id"]
@@ -654,9 +660,9 @@ def errand_totals(ledger, day: str, eid: str) -> dict:
         src = e.get("src") or ""
         owner = entry_errand(e, info)
         if typ == EXPENSE and (e.get("cat") or "") != "errand":
-            # مواصلات اليوم: بتتحسب للمأمورية اللي كانت مفتوحة وقت التسجيل،
-            # ولو مفيش تعليم وواحدة بس، تتحسب لها. مع كذا مأمورية تفضل غير منسوبة.
-            if owner == eid:
+            # مواصلات اليوم ملك اليوم مش المأمورية: بتتحسب في حساب المأمورية
+            # وهي واحدة بس في اليوم، وبتظهر باسمها لوحدها. مبيتسجلش إنها تبعها.
+            if len(errands) <= 1:
                 t["transport"] += val
             continue
         if owner != eid:
