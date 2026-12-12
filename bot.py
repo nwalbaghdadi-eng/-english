@@ -141,14 +141,13 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     node = node or NATURES.get(key) or {}
     rows = []
     if path:
-        rows.append([InlineKeyboardButton("↩️ رجوع",
-                                          callback_data=f"natb:{day}:{key}:" + ".".join(path[:-1]))])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
     for sub in (node.get("subs") or []):
         code_path = ".".join(path + [sub["code"]])
         rows.append([InlineKeyboardButton(sub["label"],
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
-        rows.append([InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data=f"act:home:{day}")])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -175,7 +174,7 @@ def action_rows(day: str):
         [InlineKeyboardButton(ACTION_OK, callback_data=f"act:ok:{day}"),
          InlineKeyboardButton(ACTION_EDIT, callback_data=f"act:edit:{day}"),
          InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")],
-        [InlineKeyboardButton(ACTION_BACK, callback_data=f"act:back:{day}"),
+        [InlineKeyboardButton(ACTION_BACK, callback_data=f"bk:{day}"),
          InlineKeyboardButton(ACTION_HOME, callback_data=f"act:home:{day}")],
     ]
 
@@ -267,6 +266,18 @@ def push_screen(uid: int, screen) -> None:
     if not hist or hist[-1] != screen:
         hist.append(screen)
         del hist[:-NAV_MAX]
+
+
+async def go_back(msg, uid: int) -> None:
+    """الرجوع الوحيد في البوت: بيطلع خطوة واحدة من تاريخ الشاشات."""
+    st = state_of(STORE.data, uid)
+    st.pop("pending", None)
+    hist = st.setdefault("hist", [])
+    if hist:
+        hist.pop()
+    if not hist:
+        hist.append({"kind": "main"})
+    await render_screen(msg, uid, hist[-1], append=False)
 
 
 async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
@@ -1098,15 +1109,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await render_screen(query.message, uid, {"kind": "main"})
             return
         if what == "back":
-            st = state_of(STORE.data, uid)
-            st.pop("pending", None)
-            hist = st.setdefault("hist", [])
-            if hist:
-                hist.pop()                      # اطلع من الشاشة الحالية
-            if not hist:
-                hist.append({"kind": "main"})
-            screen = hist[-1]                   # الشاشة اللي قبلها بالحرف
-            await render_screen(query.message, uid, screen, append=False)
+            await go_back(query.message, uid)
             return
         if what == "ok":
             st = state_of(STORE.data, uid)
@@ -1179,12 +1182,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                                        reply_markup=nature_submenu(day, key))
         return
 
+    if data.startswith("bk:"):
+        await go_back(query.message, uid)
+        return
+
     if data.startswith("natb:"):
-        parts = data.split(":", 3)
-        day, key = parts[1], parts[2]
-        path = [x for x in (parts[3] if len(parts) > 3 else "").split(".") if x]
-        await query.message.reply_text("رجوع.",
-                                       reply_markup=nature_submenu(day, key, path))
+        await go_back(query.message, uid)
         return
 
     if data.startswith("nats:"):
