@@ -30,11 +30,11 @@ LABELS = {
     LATENESS: "تأخير",
     PERMISSION: "إذن",
     ABSENCE: "غياب",
-    OVERTIME: "أوفر تايم",
-    DAYOFF: "شغل يوم أجازة",
+    OVERTIME: "عمل إضافي",
+    DAYOFF: "عمل يوم إجازة",
 }
 
-CATS = {"home": "البيت", "work": "الشغل", "other": "غير كده"}
+CATS = {"home": "المنزل", "work": "العمل", "other": "أخرى"}
 
 # الوحدة اللي بنخزن بيها كل نوع
 UNIT = {
@@ -204,6 +204,37 @@ def find_value(text: str, typ: str):
 _TIME_RANGE = re.compile(
     r"من\s*(\d{1,2})(?::(\d{2}))?\s*(?:ل|لحد|الي|إلى|حت[يى])\s*(\d{1,2})(?::(\d{2}))?"
 )
+
+
+_TR_NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
+
+
+def parse_transport(text: str):
+    """يقرا كلام المواصلات ويرجع ليستة (وصف, مبلغ).
+
+    بيقبل رقم لوحده، أو كل توصيلة وتكلفتها في نفس الرسالة.
+    """
+    n = (text or "").translate(_AR_DIGITS)
+    n = _TASHKEEL.sub("", n)
+    if not n.strip():
+        return []
+    matches = list(_TR_NUM.finditer(n))
+    pairs = []
+    prev_end = 0
+    for m in matches:
+        value = _to_float(m.group(1))
+        tail = n[m.end():m.end() + 8]
+        if re.match(r"\s*(الف|ألف)", tail):
+            value *= 1000
+        seg = n[prev_end:m.start()]
+        seg = re.sub(r"^\s*و\s*", "", seg)
+        seg = re.sub(r"\b(جنيه|ج\.م|ج)\b", " ", seg)
+        seg = re.sub(r"\s+", " ", seg).strip(" .،,-")
+        if len(seg) > 40:
+            seg = seg[-40:].strip()
+        pairs.append((seg or "مواصلات", value))
+        prev_end = m.end()
+    return pairs
 
 
 def overtime_from_times(text: str, start_hm: str = "17:30"):
@@ -431,8 +462,38 @@ def default_ledger():
     }
 
 
+NATURE_LABELS = {
+    "work": "يوم عمل",
+    "leave": "إجازة",
+    "absent": "غياب",
+    "home": "في المنزل",
+}
+
+NATURE_SUB_LABELS = {"errand": "مأمورية"}
+
+
 def get_day(ledger, day: str):
     return ledger.setdefault("days", {}).setdefault(day, {"entries": []})
+
+
+def set_nature(ledger, day: str, key: str, sub=None):
+    """بيسجل نوع اليوم (وأي بند فرعي لو اتحط) من غير ما يمس الحركات."""
+    info = get_day(ledger, day)
+    info["nature"] = key
+    if sub:
+        info["nature_sub"] = sub
+    else:
+        info.pop("nature_sub", None)
+    return info
+
+
+def nature_label(ledger, day: str) -> str:
+    info = ledger.get("days", {}).get(day) or {}
+    base = NATURE_LABELS.get(info.get("nature") or "", "")
+    sub = NATURE_SUB_LABELS.get(info.get("nature_sub") or "", "")
+    if base and sub:
+        return f"{base} — {sub}"
+    return base or sub
 
 
 def add_entries(ledger, day: str, entries):
@@ -513,7 +574,7 @@ def entry_line(e) -> str:
     if typ in (LATENESS, PERMISSION):
         return f"• {LABELS[typ]} {dur(v)}" + (f" — {note}" if note else "")
     if typ == OVERTIME:
-        return f"• أوفر تايم {hours(v)}" + (f" — {note}" if note else "")
+        return f"• {LABELS[OVERTIME]} {hours(v)}" + (f" — {note}" if note else "")
     if typ in (ABSENCE, DAYOFF):
         return f"• {LABELS[typ]} {money(v)} يوم" + (f" — {note}" if note else "")
     return f"• {money(v)}"
@@ -525,6 +586,10 @@ def day_summary(ledger, day: str) -> str:
     entries = info.get("entries", [])
     t = day_totals(ledger, day)
     lines = [f"📅 {fmt_day(d)}", ""]
+    nat = nature_label(ledger, day)
+    if nat:
+        lines.append(f"نوع اليوم: {nat}")
+        lines.append("")
     if not entries:
         lines.append("مفيش حاجة متسجلة اليوم ده.")
         return "\n".join(lines)
@@ -572,7 +637,7 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
     lines.append("")
     if t[EXPENSE]:
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
-        for k, name in (("exp_home", "البيت"), ("exp_work", "الشغل"), ("exp_other", "غير كده")):
+        for k, name in (("exp_home", "المنزل"), ("exp_work", "العمل"), ("exp_other", "أخرى")):
             if t[k]:
                 lines.append(f"  - {name}: {money(t[k])} ج")
     if t[INCOME]:
@@ -801,3 +866,56 @@ def find_entries(entries, word=None, last=False):
     w = norm(word)
     hits = [e for e in entries if w and w in norm(e.get("note", ""))]
     return hits[-1:] if hits else []
+
+
+# --------------------------------------------------------------------------
+# أسئلة المجاميع
+# --------------------------------------------------------------------------
+_Q_WORDS = ["كام", "مجموع", "الحساب", "اجمالي", "قد ايه", "فاضل", "باقي", "توتال"]
+
+
+def parse_question(text: str, today):
+    """لو الرسالة سؤال عن مجموع، يرجع dict فيه النطاق والرقم المطلوب."""
+    n = norm(text)
+    if not any(norm(w) in n for w in _Q_WORDS):
+        return None
+    typ, _cat = detect_type(text)
+    has_num = bool(_NUM.search(n))
+    if typ and has_num:
+        return None  # ده تسجيل حركة مش سؤال
+    scope = "day"
+    if any(w in n for w in ["الاسبوع", "اسبوع"]):
+        scope = "week"
+    elif any(w in n for w in ["الشهر", "شهر"]):
+        scope = "month"
+    metric = "all"
+    if any(w in n for w in ["صرفت", "خرج", "مصاريف", "مصروف"]):
+        metric = "spend"
+    elif any(w in n for w in ["دخل", "قبضت", "استلمت", "كسبت", "دخلت"]):
+        metric = "income"
+    return {"scope": scope, "day": day_hint(text, today), "metric": metric}
+
+
+def answer_totals(ledger, q, today):
+    """نص قصير بالأرقام على حسب السؤال."""
+    if q["scope"] == "week":
+        start, end = week_bounds(today)
+        title = f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"
+        body = range_summary(ledger, start, end, title)
+    elif q["scope"] == "month":
+        start, end = month_bounds(today)
+        body = range_summary(ledger, start, end, f"شهر {today.month}/{today.year}")
+    else:
+        day = q.get("day") or today
+        t = day_totals(ledger, day.isoformat())
+        head = f"{fmt_day(day)}\nخرج: {money(t[EXPENSE])} ج\nدخل: {money(t[INCOME] + t[BONUS])} ج"
+        if q["metric"] == "spend":
+            return head
+        return head + "\n\n" + day_summary(ledger, day.isoformat())
+    if q["metric"] == "spend":
+        t = range_totals(ledger, *((week_bounds(today)) if q["scope"] == "week" else month_bounds(today)))
+        return f"خرج كله: {money(t[EXPENSE])} ج"
+    if q["metric"] == "income":
+        t = range_totals(ledger, *((week_bounds(today)) if q["scope"] == "week" else month_bounds(today)))
+        return f"دخل كله: {money(t[INCOME] + t[BONUS])} ج"
+    return body
