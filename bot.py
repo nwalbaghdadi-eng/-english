@@ -75,7 +75,10 @@ def menu(today=None) -> ReplyKeyboardMarkup:
 # أنواع اليوم. كل نوع معاه ليستة subs فاضية دلوقتي: لما هيما يقول بنود نوع،
 # بتتحط هنا كأزرار فرعية من غير أي تعديل في باقي الكود.
 NATURES = {
-    "work":   {"label": "يوم عمل",  "subs": [("مأمورية", "errand")]},
+    "work":   {"label": "يوم عمل",  "subs": [
+        {"label": "مواصلات", "code": "transport", "action": "transport"},
+        {"label": "مأمورية", "code": "errand", "action": "nature"},
+    ]},
     "leave":  {"label": "إجازة",    "subs": []},
     "absent": {"label": "غياب",     "subs": []},
     "home":   {"label": "في المنزل", "subs": []},
@@ -100,8 +103,9 @@ def nature_keyboard(day: str) -> InlineKeyboardMarkup:
 def nature_submenu(day: str, key: str) -> InlineKeyboardMarkup:
     item = NATURES.get(key) or {}
     rows = [[InlineKeyboardButton(item.get("label", key), callback_data=f"natd:{day}:{key}")]]
-    for label, code in (item.get("subs") or []):
-        rows.append([InlineKeyboardButton(label, callback_data=f"nats:{day}:{key}:{code}")])
+    for sub in (item.get("subs") or []):
+        rows.append([InlineKeyboardButton(sub["label"],
+                                          callback_data=f"nats:{day}:{key}:{sub['code']}")])
     rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"natc:{day}")])
     return InlineKeyboardMarkup(rows)
 
@@ -562,6 +566,34 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         )
         return True
 
+    if kind == "transport":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        pairs = core.parse_transport(text)
+        if not pairs:
+            await update.effective_message.reply_text(
+                "لم أجد مبلغًا في الرسالة. اكتب المبلغ، أو كل توصيلة وتكلفتها.")
+            return True
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        entries = [{
+            "id": "e-" + os.urandom(4).hex(),
+            "type": core.EXPENSE,
+            "cat": "work",
+            "value": v,
+            "unit": "money",
+            "note": d[:120],
+            "at": now,
+        } for d, v in pairs]
+        core.add_entries(STORE.data, day, entries)
+        st.pop("pending", None)
+        await STORE.save()
+        total = sum(v for _, v in pairs)
+        body = "\n".join(core.entry_line(e) for e in entries)
+        await update.effective_message.reply_text(
+            f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج",
+            reply_markup=quick_keyboard(day, with_nature_change=True),
+        )
+        return True
+
     if kind == "setting":
         key = pending["key"]
         ok, shown = apply_setting(key, text)
@@ -794,6 +826,19 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         parts = data.split(":", 3)
         day, key, code = parts[1], parts[2], parts[3]
         if key not in NATURES:
+            return
+        sub = next((x for x in NATURES[key]["subs"] if x["code"] == code), None)
+        if sub is None:
+            return
+        if sub.get("action") == "transport":
+            st = state_of(STORE.data, uid)
+            core.set_nature(STORE.data, day, key)
+            st["pending"] = {"kind": "transport", "day": day}
+            await STORE.save()
+            await query.message.reply_text(
+                "مصروف مواصلات يوم العمل.\n"
+                "اكتب المبلغ مرة واحدة، أو اكتب كل توصيلة وتكلفتها."
+            )
             return
         core.set_nature(STORE.data, day, key, code)
         await STORE.save()
