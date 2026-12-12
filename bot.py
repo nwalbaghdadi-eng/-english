@@ -1987,6 +1987,29 @@ async def _diag_run(kind, update, context, fn) -> None:
             log.exception("diag failed")
 
 
+async def on_error(update, context) -> None:
+    """أي استثناء بيتسجل في التشخيص، والمستخدم بياخد رد بدل السكوت."""
+    err = context.error if context is not None else None
+    tb = ""
+    try:
+        import traceback as _tb
+        tb = "".join(_tb.format_exception(type(err), err, err.__traceback__))[-900:]
+    except Exception:  # noqa: BLE001
+        pass
+    diag_add("error", err=repr(err)[:300], tb=tb)
+    try:
+        await STORE.save()
+    except Exception:  # noqa: BLE001
+        log.exception("diag save failed")
+    log.error("handler error: %r", err)
+    try:
+        msg = getattr(update, "effective_message", None) if update is not None else None
+        if msg is not None:
+            await msg.reply_text("حصلت مشكلة في السطر ده. جرب تاني، أو اختار من الأزرار.")
+    except Exception:  # noqa: BLE001
+        log.exception("error reply failed")
+
+
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _diag_run("text", update, context, _on_text)
 
@@ -2033,6 +2056,7 @@ def main() -> None:
     app.add_handler(CommandHandler("pick", cmd_pick))
     app.add_handler(CommandHandler("law", cmd_law))
     app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_error_handler(on_error)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
     log.info("salary bot is running")
