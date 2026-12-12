@@ -197,12 +197,16 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return nature_keyboard(day)
     if kind == "nature":
         return nature_submenu(day, screen.get("key"), screen.get("path") or [])
+    if kind == "entry":
+        return InlineKeyboardMarkup(action_rows(day))
     return main_inline()
 
 
 def screen_text(screen) -> str:
     kind = (screen or {}).get("kind")
     day = (screen or {}).get("day") or core.today_cairo().isoformat()
+    if kind == "entry":
+        return "اختر: تأكيد، تعديل، حذف، أو رجوع."
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
     if kind == "nature":
@@ -246,19 +250,30 @@ def day_screen(day: str):
     return {"kind": "day_types", "day": day}
 
 
-def push_screen(uid: int, screen) -> None:
+def hist_of(uid: int):
     st = state_of(STORE.data, uid)
-    nav = st.setdefault("nav", [])
-    if not nav or nav[-1] != screen:
-        nav.append(screen)
-        del nav[:-NAV_MAX]
-    st["in_entry"] = False
+    return st.setdefault("hist", [])
 
 
-def saved_markup(day: str) -> InlineKeyboardMarkup:
-    """اللوحة اللي بتظهر بعد أي تسجيل في أي فرع: صف الإجراءات بس."""
-    st = STORE.data.setdefault("state", {}).setdefault(str(OWNER_ID), {})
-    st["in_entry"] = True
+def push_screen(uid: int, screen) -> None:
+    """كل شاشة بتترسم بتتسجل في التاريخ وقت رسمها بالظبط."""
+    hist = hist_of(uid)
+    if not hist or hist[-1] != screen:
+        hist.append(screen)
+        del hist[:-NAV_MAX]
+
+
+async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
+    if append:
+        push_screen(uid, screen)
+    await STORE.save()
+    await msg.reply_text(text or screen_text(screen), reply_markup=screen_markup(screen))
+
+
+def saved_markup(day: str, uid: int = None) -> InlineKeyboardMarkup:
+    """صف الإجراءات، وبيتسجل كخطوة في التاريخ فوق الشاشة اللي أنتجته."""
+    uid = uid or OWNER_ID
+    push_screen(uid, {"kind": "entry", "day": day})
     return InlineKeyboardMarkup(action_rows(day))
 
 
@@ -662,7 +677,7 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         for day_key, items in by_day.items():
             await update.effective_message.reply_text(
                 entries_saved_text(dt.date.fromisoformat(day_key), items),
-                reply_markup=saved_markup(day_key),
+                reply_markup=saved_markup(day_key, uid),
             )
 
     if unclear:
@@ -702,7 +717,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(pending["day"]), [entry]),
-            reply_markup=saved_markup(pending["day"]),
+            reply_markup=saved_markup(pending["day"], uid),
         )
         return True
 
@@ -715,7 +730,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await update.effective_message.reply_text(
             f"تم التسجيل: {core.nature_label(STORE.data, day) or 'المأمورية'}\n"
             f"{info.get(pending.get('field') or 'note')}",
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return True
 
@@ -737,7 +752,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         await update.effective_message.reply_text(
             "تم التعديل: " + core.entry_line(target),
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return True
 
@@ -767,7 +782,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(day), [entry]),
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return True
 
@@ -797,7 +812,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         body = "\n".join(core.entry_line(e) for e in entries)
         await update.effective_message.reply_text(
             f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج",
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return True
 
@@ -849,6 +864,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     uid = update.effective_user.id
     state_of(STORE.data, uid)
+    push_screen(uid, {"kind": "main"})
     await STORE.save()
     await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
@@ -869,11 +885,7 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "اختر النوع نفسه، أو غيّره.")
     else:
         head = f"بدء تسجيل يوم {core.fmt_day(day)}.\nما نوع هذا اليوم؟"
-    push_screen(uid, {"kind": "day_types", "day": key_day})
-    await STORE.save()
-    await update.effective_message.reply_text(
-        head, reply_markup=nature_keyboard(key_day, selected=key if key in NATURES else "")
-    )
+    await render_screen(update.effective_message, uid, {"kind": "day_types", "day": key_day}, text=head)
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -926,6 +938,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
+    push_screen(update.effective_user.id, {"kind": "main"})
+    await STORE.save()
     await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
@@ -1026,18 +1040,18 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if what == "home":
             st = state_of(STORE.data, uid)
             st.pop("pending", None)
-            st.pop("nav", None)
-            await STORE.save()
-            await query.message.reply_text("القائمة الرئيسية.", reply_markup=main_inline())
+            await render_screen(query.message, uid, {"kind": "main"})
             return
         if what == "back":
             st = state_of(STORE.data, uid)
             st.pop("pending", None)
-            st.pop("nav", None)
-            st["in_entry"] = False
-            screen = day_screen(day)      # أزرار اليوم حسب نوعه المخزن
-            await STORE.save()
-            await query.message.reply_text(screen_text(screen), reply_markup=screen_markup(screen))
+            hist = st.setdefault("hist", [])
+            if hist:
+                hist.pop()                      # اطلع من الشاشة الحالية
+            if not hist:
+                hist.append({"kind": "main"})
+            screen = hist[-1]                   # الشاشة اللي قبلها بالحرف
+            await render_screen(query.message, uid, screen, append=False)
             return
         if what == "ok":
             st = state_of(STORE.data, uid)
@@ -1063,7 +1077,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await STORE.save()
             await query.message.reply_text(
                 "تم الحذف: " + core.entry_line(removed),
-                reply_markup=saved_markup(day))
+                reply_markup=saved_markup(day, uid))
             return
         if what == "edit":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
@@ -1098,7 +1112,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم التسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return
 
@@ -1180,7 +1194,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم التسجيل: {core.nature_label(STORE.data, day)} — {core.fmt_day(d)}{extra}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return
 
@@ -1201,7 +1215,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم تسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=saved_markup(day),
+            reply_markup=saved_markup(day, uid),
         )
         return
 
@@ -1283,7 +1297,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             st.pop("pending", None)
         await STORE.save()
         await query.message.reply_text(entries_saved_text(dt.date.fromisoformat(day), [entry]),
-                                       reply_markup=saved_markup(day))
+                                       reply_markup=saved_markup(day, uid))
         if items:
             await ask_next_question(update.effective_chat, uid)
         return
