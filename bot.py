@@ -176,8 +176,57 @@ def action_rows(day: str):
     ]
 
 
+NAV_MAX = 25
+
+
+def main_inline() -> InlineKeyboardMarkup:
+    """القائمة الرئيسية كأزرار جوه الشات."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("سجل", callback_data="main:log"),
+         InlineKeyboardButton("اختر يوم", callback_data="main:pick"),
+         InlineKeyboardButton("ملخص", callback_data="main:summary")],
+        [InlineKeyboardButton("الإعدادات", callback_data="main:settings"),
+         InlineKeyboardButton("قانون العمل", callback_data="main:law")],
+    ])
+
+
+def screen_markup(screen) -> InlineKeyboardMarkup:
+    kind = (screen or {}).get("kind")
+    day = (screen or {}).get("day") or core.today_cairo().isoformat()
+    if kind == "day_types":
+        return nature_keyboard(day)
+    if kind == "nature":
+        return nature_submenu(day, screen.get("key"), screen.get("path") or [])
+    return main_inline()
+
+
+def screen_text(screen) -> str:
+    kind = (screen or {}).get("kind")
+    day = (screen or {}).get("day") or core.today_cairo().isoformat()
+    if kind == "day_types":
+        return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
+    if kind == "nature":
+        key = screen.get("key")
+        path = screen.get("path") or []
+        node, _ = find_button(key, path) if path else (None, None)
+        label = (node or NATURES.get(key) or {}).get("label", "")
+        return f"{label} — ما البنود؟"
+    return "القائمة الرئيسية."
+
+
+def push_screen(uid: int, screen) -> None:
+    st = state_of(STORE.data, uid)
+    nav = st.setdefault("nav", [])
+    if not nav or nav[-1] != screen:
+        nav.append(screen)
+        del nav[:-NAV_MAX]
+    st["in_entry"] = False
+
+
 def saved_markup(day: str) -> InlineKeyboardMarkup:
     """اللوحة اللي بتظهر بعد أي تسجيل في أي فرع: صف الإجراءات بس."""
+    st = STORE.data.setdefault("state", {}).setdefault(str(OWNER_ID), {})
+    st["in_entry"] = True
     return InlineKeyboardMarkup(action_rows(day))
 
 
@@ -788,6 +837,8 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "اختر النوع نفسه، أو غيّره.")
     else:
         head = f"بدء تسجيل يوم {core.fmt_day(day)}.\nما نوع هذا اليوم؟"
+    push_screen(uid, {"kind": "day_types", "day": key_day})
+    await STORE.save()
     await update.effective_message.reply_text(
         head, reply_markup=nature_keyboard(key_day, selected=key if key in NATURES else "")
     )
@@ -923,14 +974,39 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
+    if data.startswith("main:"):
+        what = data.split(":", 1)[1]
+        handler = {"log": cmd_log, "pick": cmd_pick, "summary": cmd_summary,
+                   "settings": cmd_settings, "law": cmd_law}.get(what)
+        if handler:
+            await handler(update, context)
+        return
+
     if data.startswith("act:"):
         parts = data.split(":")
         what, day = parts[1], parts[2]
-        if what in ("home", "back"):
+        if what == "home":
             st = state_of(STORE.data, uid)
-            if st.pop("pending", None) is not None:
-                await STORE.save()
-            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
+            st.pop("pending", None)
+            push_screen(uid, {"kind": "main"})
+            await STORE.save()
+            await query.message.reply_text("القائمة الرئيسية.", reply_markup=main_inline())
+            return
+        if what == "back":
+            st = state_of(STORE.data, uid)
+            st.pop("pending", None)
+            nav = st.setdefault("nav", [])
+            if st.get("in_entry") and nav:
+                screen = nav[-1]          # نفس القائمة اللي أنتجت البند
+            elif len(nav) >= 2:
+                nav.pop()
+                screen = nav[-1]          # مستوى واحد لفوق
+            else:
+                screen = {"kind": "main"}
+                nav[:] = [screen]
+            st["in_entry"] = False
+            await STORE.save()
+            await query.message.reply_text(screen_text(screen), reply_markup=screen_markup(screen))
             return
         if what == "ok":
             st = state_of(STORE.data, uid)
@@ -1020,6 +1096,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if sub is None:
             return
         if sub.get("action") == "menu":
+            push_screen(uid, {"kind": "nature", "day": day, "key": key, "path": codes})
+            await STORE.save()
             await query.message.reply_text(f"{sub['label']} — ما البنود؟",
                                            reply_markup=nature_submenu(day, key, codes))
             return
@@ -1079,6 +1157,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if key not in NATURES:
             return
         if NATURES[key]["subs"]:
+            push_screen(uid, {"kind": "nature", "day": day, "key": key, "path": []})
+            await STORE.save()
             await query.message.reply_text(f"{NATURES[key]['label']} — ما البنود؟",
                                            reply_markup=nature_submenu(day, key))
             return
