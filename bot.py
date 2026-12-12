@@ -622,6 +622,8 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return settings_keyboard(STORE.data)
     if kind == "law":
         return law_keyboard()
+    if kind == "pick":
+        return day_keyboard(core.today_cairo())
     if kind == "summary_view":
         return summary_view_markup(screen.get("scope") or {})
     if kind == "period_delete":
@@ -688,6 +690,8 @@ def screen_text(screen) -> str:
         return "الإعدادات — اختر ما تريد تغييره:"
     if kind == "law":
         return "قانون العمل — اختر البند:"
+    if kind == "pick":
+        return "اختر اليوم:"
     if kind == "summary_view":
         return scope_summary_text(screen.get("scope") or {})
     if kind == "period_delete":
@@ -759,14 +763,8 @@ def reset_nav(uid: int) -> None:
 
 
 def push_screen(uid: int, screen) -> None:
-    """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة.
-
-    سؤال نوع اليوم بيتعرض، وبعدها بيحل مكانه في المسار القائمة الرئيسية:
-    هو خطوة مش محطة، ومينفعش يظهر تاني من أي «رجوع».
-    """
+    """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة."""
     hist = hist_of(uid)
-    if hist and (hist[-1] or {}).get("kind") == "day_types":
-        hist[-1] = {"kind": "main"}
     if (screen or {}).get("kind") == "main":
         hist[:] = [{"kind": "main"}]
         return
@@ -777,15 +775,15 @@ def push_screen(uid: int, screen) -> None:
         del hist[:-NAV_MAX]
 
 
-BACK_SKIP = ("day_types", "entry")
+BACK_SKIP: tuple = ()
 
 
 async def go_back(msg, uid: int, day: str = None) -> None:
     """الرجوع الوحيد في البوت: الشاشة اللي كانت ظاهرة قبلي بالظبط.
 
     كل شاشة بتتسجل في مسار وقت ما بتتعرض، فالرجوع بيمسح اللي هو فيها
-    ويرسم اللي قبلها من المسار نفسه. مفيش حالة خاصة لأي شاشة.
-    شاشة أنواع اليوم وصف الإجراءات مش محطات في المسار.
+    ويرسم اللي قبلها من المسار نفسه. مفيش حالة خاصة لأي شاشة:
+    سجل → نوع اليوم → أزرار اليوم، والرجوع بيمشي نفس الطريق بالعكس.
     """
     st = state_of(STORE.data, uid)
     had_prompt = st.pop("pending", None) is not None
@@ -1696,7 +1694,7 @@ async def cmd_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text("اختر اليوم:", reply_markup=day_keyboard(core.today_cairo()))
+    await render_screen(update.effective_message, update.effective_user.id, {"kind": "pick"})
 
 
 async def cmd_law(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
