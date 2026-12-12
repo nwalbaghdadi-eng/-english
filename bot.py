@@ -2063,8 +2063,6 @@ def main() -> None:
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
-if __name__ == "__main__":
-    main()
 
 
 # --------------------------------------------------------------------------
@@ -2290,3 +2288,7 @@ def answer_totals(ledger, q, today):
     if q["metric"] in ("spend", "income"):
         return head
     return head + "\n\n" + core.day_summary(ledger, day.isoformat())
+
+
+if __name__ == "__main__":
+    main()
