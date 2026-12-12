@@ -102,12 +102,15 @@ NATURES = {
 NATURE_ORDER = ["work", "leave", "absent", "home"]
 
 
-def nature_keyboard(day: str) -> InlineKeyboardMarkup:
+def nature_keyboard(day: str, selected: str = None) -> InlineKeyboardMarkup:
+    if selected is None:
+        selected = (STORE.data.get("days", {}).get(day) or {}).get("nature")
     rows, row = [], []
     for key in NATURE_ORDER:
         item = NATURES[key]
         cb = f"natm:{day}:{key}" if item["subs"] else f"nat:{day}:{key}"
-        row.append(InlineKeyboardButton(item["label"], callback_data=cb))
+        label = ("✓ " if key == selected else "") + item["label"]
+        row.append(InlineKeyboardButton(label, callback_data=cb))
         if len(row) == 2:
             rows.append(row)
             row = []
@@ -782,15 +785,13 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     info = STORE.data.get("days", {}).get(key_day) or {}
     key = info.get("nature")
     if key in NATURES:
-        await update.effective_message.reply_text(
-            f"نوع اليوم: {NATURES[key]['label']} — {core.fmt_day(day)}\n"
-            "اختر من الأزرار، أو اكتب كما تريد.",
-            reply_markup=day_entry_markup(key_day),
-        )
-        return
+        head = (f"بدء تسجيل يوم {core.fmt_day(day)}.\n"
+                f"النوع الحالي: {NATURES[key]['label']}.\n"
+                "اختر النوع نفسه، أو غيّره.")
+    else:
+        head = f"بدء تسجيل يوم {core.fmt_day(day)}.\nما نوع هذا اليوم؟"
     await update.effective_message.reply_text(
-        f"بدء تسجيل يوم {core.fmt_day(day)}.\nما نوع هذا اليوم؟",
-        reply_markup=nature_keyboard(key_day),
+        head, reply_markup=nature_keyboard(key_day, selected=key if key in NATURES else "")
     )
 
 
