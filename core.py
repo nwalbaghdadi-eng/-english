@@ -206,6 +206,37 @@ _TIME_RANGE = re.compile(
 )
 
 
+_TR_NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
+
+
+def parse_transport(text: str):
+    """يقرا كلام المواصلات ويرجع ليستة (وصف, مبلغ).
+
+    بيقبل رقم لوحده، أو كل توصيلة وتكلفتها في نفس الرسالة.
+    """
+    n = (text or "").translate(_AR_DIGITS)
+    n = _TASHKEEL.sub("", n)
+    if not n.strip():
+        return []
+    matches = list(_TR_NUM.finditer(n))
+    pairs = []
+    prev_end = 0
+    for m in matches:
+        value = _to_float(m.group(1))
+        tail = n[m.end():m.end() + 8]
+        if re.match(r"\s*(الف|ألف)", tail):
+            value *= 1000
+        seg = n[prev_end:m.start()]
+        seg = re.sub(r"^\s*و\s*", "", seg)
+        seg = re.sub(r"\b(جنيه|ج\.م|ج)\b", " ", seg)
+        seg = re.sub(r"\s+", " ", seg).strip(" .،,-")
+        if len(seg) > 40:
+            seg = seg[-40:].strip()
+        pairs.append((seg or "مواصلات", value))
+        prev_end = m.end()
+    return pairs
+
+
 def overtime_from_times(text: str, start_hm: str = "17:30"):
     """لو كتب مدة بالوقت زي "من 6 لـ 9" يرجع الساعات، وإلا None."""
     n = norm(text)
