@@ -160,8 +160,8 @@ ASK = {
 ACTION_OK = "تأكيد"
 ACTION_EDIT = "تعديل"
 ACTION_DEL = "حذف"
-ACTION_BACK = "رجوع للقائمة السابقة"
-ACTION_HOME = "رجوع للقائمة الرئيسية"
+ACTION_BACK = "↩️ رجوع للقائمة السابقة"
+ACTION_HOME = "🏠 القائمة الرئيسية"
 ACTION_TYPE = "تغيير نوع اليوم"
 
 
@@ -962,6 +962,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         day = data.split(":", 1)[1]
         st = state_of(STORE.data, uid)
         st["selected_day"] = day
+        info = STORE.data.get("days", {}).get(day) or {}
+        key = info.get("nature")
+        if key in NATURES:
+            push_screen(uid, {"kind": "nature", "day": day, "key": key, "path": []})
+        else:
+            push_screen(uid, {"kind": "day_types", "day": day})
         await STORE.save()
         d = dt.date.fromisoformat(day)
         await query.message.reply_text(
@@ -1005,6 +1011,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 screen = {"kind": "main"}
                 nav[:] = [screen]
             st["in_entry"] = False
+            if not nav or nav[-1] != screen:
+                nav.append(screen)
+                del nav[:-NAV_MAX]
             await STORE.save()
             await query.message.reply_text(screen_text(screen), reply_markup=screen_markup(screen))
             return
@@ -1051,6 +1060,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     if data.startswith("natc:"):
         day = data.split(":", 1)[1]
+        push_screen(uid, {"kind": "day_types", "day": day})
+        await STORE.save()
         await query.message.reply_text("ما نوع هذا اليوم؟", reply_markup=nature_keyboard(day))
         return
 
