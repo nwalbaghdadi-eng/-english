@@ -227,6 +227,14 @@ def _clean_desc(seg: str) -> str:
     return " ".join(words)[:40].strip()
 
 
+def desc_of(text: str) -> str:
+    """وصف المصروف من جملة فيها الرقم: «60 ج حواواشي» → «حواواشي»."""
+    n = (text or "").translate(_AR_DIGITS)
+    n = _TASHKEEL.sub("", n)
+    n = _TR_NUM.sub(" ", n)
+    return _clean_desc(n) or ""
+
+
 def parse_transport(text: str):
     """يقرا كلام المصروف ويرجع ليستة (وصف, مبلغ).
 
