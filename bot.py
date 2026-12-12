@@ -183,6 +183,8 @@ def errand_rows(day: str) -> list:
                                   callback_data=f"nats:{day}:work:errand.{sub['code']}")]
             for sub in (node.get("subs") or [])]
     rows.append([InlineKeyboardButton("➕ إضافة مأمورية", callback_data=f"ern:{day}")])
+    if core.day_errands(STORE.data.get("days", {}).get(day) or {}):
+        rows.append([InlineKeyboardButton("🗑 حذف المأمورية", callback_data=f"erx:{day}")])
     errands = core.day_errands(STORE.data.get("days", {}).get(day) or {})
     if len(errands) > 1:
         cur = cur_errand(day)
@@ -321,6 +323,8 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
     day = (screen or {}).get("day") or core.today_cairo().isoformat()
     if kind == "day_types":
         return nature_keyboard(day)
+    if kind == "errand_total":
+        return InlineKeyboardMarkup(errand_rows(day))
     if kind == "nature":
         if (screen.get("path") or []) == ["errand"]:
             return errand_markup(day)
@@ -335,6 +339,8 @@ def screen_text(screen) -> str:
     day = (screen or {}).get("day") or core.today_cairo().isoformat()
     if kind == "entry":
         return "اختر: تأكيد، تعديل، حذف، أو رجوع."
+    if kind == "errand_total":
+        return "حساب المأمورية."
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
     if kind == "nature":
@@ -415,6 +421,10 @@ async def go_back(msg, uid: int, day: str = None) -> None:
         await render_screen(msg, uid, screen, append=False)
         return
     cur = st.get("current") or {}
+    if cur.get("kind") == "errand_total":
+        await render_screen(msg, uid, {"kind": "nature", "day": cur.get("day") or day,
+                                       "key": "work", "path": ["errand"]}, append=False)
+        return
     if cur.get("kind") == "nature" and cur.get("path"):
         parent = dict(cur)
         parent["path"] = cur["path"][:-1]
@@ -1174,8 +1184,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             "unit": "money",
             "note": d[:120],
             "src": pending.get("src") or "",
-            "errand": (cur_errand(day) if (cat == "errand" or len(core.day_errands(
-                STORE.data.get("days", {}).get(day) or {})) == 1) else ""),
+            "errand": (cur_errand(day) if cat == "errand" else ""),
             "at": now,
         } for d, v in pairs]
         core.add_entries(STORE.data, day, entries)
@@ -1599,6 +1608,45 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
+    if data.startswith("erx:"):
+        day = data.split(":", 1)[1]
+        info = core.get_day(STORE.data, day)
+        eid = cur_errand(day)
+        name = core.errand_name_of(info, eid)
+        mine = [e for e in (info.get("entries") or []) if core.entry_errand(e, info) == eid]
+        await query.message.reply_text(
+            f"هتحذف مأمورية «{name}» و{len(mine)} بند متسجل عليها. تأكد؟",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}"),
+                InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}"),
+            ]]))
+        return
+
+    if data.startswith("erxc:"):
+        await open_errand(query.message, uid, data.split(":", 1)[1])
+        return
+
+    if data.startswith("erxd:"):
+        day = data.split(":", 1)[1]
+        info = core.get_day(STORE.data, day)
+        eid = cur_errand(day)
+        name = core.errand_name_of(info, eid)
+        entries = info.get("entries") or []
+        keep = [e for e in entries if core.entry_errand(e, info) != eid]
+        removed = len(entries) - len(keep)
+        info["entries"] = keep
+        info["errands"] = [e for e in core.day_errands(info) if e["id"] != eid]
+        info["current_errand"] = ""
+        st = state_of(STORE.data, uid)
+        st.pop("pending", None)
+        st["last_item"] = {}
+        set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
+        await STORE.save()
+        await query.message.reply_text(
+            f"✅ اتحذفت مأمورية «{name}» و{removed} بند بتاعها.",
+            reply_markup=InlineKeyboardMarkup(nature_submenu(day, "work", []).inline_keyboard))
+        return
+
     if data.startswith("ern:"):
         await ask_errand_name(query.message, uid, data.split(":", 1)[1], new=True)
         return
@@ -1646,7 +1694,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await open_errand(query.message, uid, day)
             return
         if sub.get("action") == "total":
-            set_screen(uid, {"kind": "nature", "day": day, "key": key, "path": codes[:-1] or []})
+            set_screen(uid, {"kind": "errand_total", "day": day})
             await STORE.save()
             await query.message.reply_text(
                 errand_total_answer(STORE.data, day, cur_errand(day)),
@@ -2144,9 +2192,7 @@ def free_entry(day: str, text: str):
     if kind in ("meal_bonus", "gratuity", "custody", "bonus"):
         eid = cur_errand(day)
     if kind == "transport":
-        info = STORE.data.get("days", {}).get(day) or {}
-        if len(core.day_errands(info)) == 1:
-            eid = cur_errand(day)
+        eid = ""
     entry = {
         "id": "e-" + os.urandom(4).hex(),
         "type": typ,
@@ -2210,7 +2256,7 @@ def errand_detail(ledger, day: str, eid: str) -> str:
     d = dt.date.fromisoformat(day)
     lines = [f"🧾 حساب المأمورية: {name} — {core.fmt_day(d)}", ""]
     lines.append(f"مصروف المأمورية: {core.money(t['expense'])} ج")
-    lines.append(f"مواصلات المأمورية: {core.money(t['transport'])} ج")
+    lines.append(f"مواصلات اليوم: {core.money(t['transport'])} ج (مش تابعة للمأمورية)")
     lines.append(f"بونص: {core.money(t['bonus'])} ج")
     lines.append(f"إكرامية: {core.money(t['gratuity'])} ج")
     lines.append(f"بونص الوجبة: {core.money(t['meal'])} ج")
@@ -2248,7 +2294,6 @@ def errand_total_answer(ledger, day: str, eid: str = "", text: str = "") -> str:
         t = core.errand_totals(ledger, day, er["id"])
         net = core.errand_net(t)
         lines.append(f"• {er['name']}: مصروف {core.money(t['expense'])} ج، "
-                     f"مواصلات {core.money(t['transport'])} ج، "
                      f"دخل {core.money(t['bonus'] + t['gratuity'] + t['meal'])} ج، "
                      f"الصافي {'زيادة' if net >= 0 else 'ناقص'} {core.money(abs(net))} ج")
     left = core.unattributed_transport(ledger, day)
