@@ -811,8 +811,8 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
     lines.append("")
     if t[EXPENSE]:
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
-        for k, name in (("exp_home", "المنزل"), ("exp_work", "العمل"),
-                        ("exp_errand", "مأمورية"), ("exp_other", "أخرى")):
+        for k, name in (("exp_work", "مواصلات اليوم"), ("exp_errand", "مأمورية"),
+                        ("exp_home", "المنزل"), ("exp_other", "أخرى")):
             if t[k]:
                 lines.append(f"  - {name}: {money(t[k])} ج")
     if t[INCOME]:
@@ -838,7 +838,6 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
     lines.append("")
     diff = (t[INCOME] + t[BONUS]) - t[EXPENSE]
     lines.append(f"دخل كله: {money(t[INCOME] + t[BONUS])} ج")
-    lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
     lines.append(f"الفرق: {'زيادة' if diff >= 0 else 'ناقص'} {money(abs(diff))} ج")
     return "\n".join(lines)
 
