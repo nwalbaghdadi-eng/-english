@@ -173,6 +173,7 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
+        rows.append([InlineKeyboardButton("🗑 حذف بيانات اليوم", callback_data=f"dyd:{day}")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -232,6 +233,58 @@ def cur_errand(day: str) -> str:
     if cur and any(e["id"] == cur for e in errands):
         return cur
     return errands[0]["id"] if errands else ""
+
+
+def count_words(n: int, one: str, two: str, few: str, many: str) -> str:
+    """صياغة العدد بالمصري: بند واحد، بندين، 3 بنود، 11 بند."""
+    if n == 1:
+        return one
+    if n == 2:
+        return two
+    if 3 <= n <= 10:
+        return f"{n} {few}"
+    return f"{n} {many}"
+
+
+def items_words(n: int) -> str:
+    return count_words(n, "بند واحد", "بندين", "بنود", "بند")
+
+
+def errands_words(n: int) -> str:
+    return count_words(n, "مأمورية واحدة", "مأموريتين", "مأموريات", "مأمورية")
+
+
+def day_delete_counts(day: str):
+    """اللي هيتمسح من اليوم: عدد البنود، عدد المأموريات، ونوع اليوم."""
+    info = core.get_day(STORE.data, day)
+    return (len(info.get("entries") or []),
+            len(core.day_errands(info)),
+            core.nature_label(STORE.data, day))
+
+
+def day_delete_question(day: str) -> str:
+    n, m, nat = day_delete_counts(day)
+    d = dt.date.fromisoformat(day)
+    if not n and not m and not nat:
+        return f"مفيش حاجة متسجلة في يوم {core.fmt_day(d)} أصلاً."
+    parts = []
+    if n:
+        parts.append(items_words(n))
+    if m:
+        parts.append(errands_words(m))
+    if nat:
+        parts.append(f"نوع اليوم ({nat})")
+    what = "، و".join(parts)
+    return (f"هتحذف كل بيانات يوم {core.fmt_day(d)}: {what}.\n"
+            "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
+
+
+def day_delete_markup(day: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("لأ بلاش", callback_data=f"dydc:{day}")],
+        [InlineKeyboardButton("أيوه احذف", callback_data=f"dydx:{day}")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"dydc:{day}")],
+    ])
 
 
 def errand_name(day: str) -> str:
@@ -325,6 +378,8 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return nature_keyboard(day)
     if kind == "errand_total":
         return InlineKeyboardMarkup(errand_rows(day))
+    if kind == "day_delete":
+        return day_delete_markup(day)
     if kind == "nature":
         if (screen.get("path") or []) == ["errand"]:
             return errand_markup(day)
@@ -341,6 +396,8 @@ def screen_text(screen) -> str:
         return "اختر: تأكيد، تعديل، حذف، أو رجوع."
     if kind == "errand_total":
         return "حساب المأمورية."
+    if kind == "day_delete":
+        return day_delete_question(day)
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
     if kind == "nature":
@@ -421,6 +478,9 @@ async def go_back(msg, uid: int, day: str = None) -> None:
         await render_screen(msg, uid, screen, append=False)
         return
     cur = st.get("current") or {}
+    if cur.get("kind") == "day_delete":
+        await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
+        return
     if cur.get("kind") == "errand_total":
         await render_screen(msg, uid, {"kind": "nature", "day": cur.get("day") or day,
                                        "key": "work", "path": ["errand"]}, append=False)
@@ -1608,6 +1668,44 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
+    if data.startswith("dyd:"):
+        day = data.split(":", 1)[1]
+        if not any(day_delete_counts(day)):
+            await query.message.reply_text(
+                day_delete_question(day),
+                reply_markup=InlineKeyboardMarkup(nature_submenu(day, "work", []).inline_keyboard))
+            return
+        await render_screen(query.message, uid, {"kind": "day_delete", "day": day})
+        return
+
+    if data.startswith("dydc:"):
+        day = data.split(":", 1)[1]
+        await render_screen(query.message, uid, day_screen(day), append=False)
+        return
+
+    if data.startswith("dydx:"):
+        day = data.split(":", 1)[1]
+        n, m, nat = day_delete_counts(day)
+        d = dt.date.fromisoformat(day)
+        STORE.data.get("days", {}).pop(day, None)
+        st = state_of(STORE.data, uid)
+        st.pop("pending", None)
+        st["last_item"] = {}
+        set_screen(uid, {"kind": "main"})
+        await STORE.save()
+        parts = []
+        if n:
+            parts.append(items_words(n))
+        if m:
+            parts.append(errands_words(m))
+        if nat:
+            parts.append(f"نوع اليوم ({nat})")
+        await query.message.reply_text(
+            f"✅ اتحذفت بيانات يوم {core.fmt_day(d)}: " + "، و".join(parts) +
+            ".\nاليوم بقى فاضي.",
+            reply_markup=main_inline())
+        return
+
     if data.startswith("erx:"):
         day = data.split(":", 1)[1]
         info = core.get_day(STORE.data, day)
@@ -1615,11 +1713,12 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         name = core.errand_name_of(info, eid)
         mine = [e for e in (info.get("entries") or []) if core.entry_errand(e, info) == eid]
         await query.message.reply_text(
-            f"هتحذف مأمورية «{name}» و{len(mine)} بند متسجل عليها. تأكد؟",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}"),
-                InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}"),
-            ]]))
+            f"هتحذف مأمورية «{name}» ومعاها {items_words(len(mine))}. تأكد؟",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}")],
+                [InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}")],
+                [InlineKeyboardButton("↩️ رجوع", callback_data=f"erxc:{day}")],
+            ]))
         return
 
     if data.startswith("erxc:"):
