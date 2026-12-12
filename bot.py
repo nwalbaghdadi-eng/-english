@@ -76,8 +76,13 @@ def menu(today=None) -> ReplyKeyboardMarkup:
 # بتتحط هنا كأزرار فرعية من غير أي تعديل في باقي الكود.
 NATURES = {
     "work":   {"label": "يوم عمل",  "subs": [
-        {"label": "مواصلات", "code": "transport", "action": "transport"},
-        {"label": "مأمورية", "code": "errand", "action": "nature"},
+        {"label": "مواصلات",    "code": "transport",  "action": "transport"},
+        {"label": "مأمورية",    "code": "errand",     "action": "nature"},
+        {"label": "تأخير",      "code": "lateness",   "action": "entry", "type": core.LATENESS},
+        {"label": "إذن",        "code": "permission", "action": "entry", "type": core.PERMISSION},
+        {"label": "وقت إضافي",  "code": "overtime",   "action": "entry", "type": core.OVERTIME},
+        {"label": "جزاء",       "code": "deduction",  "action": "entry", "type": core.DEDUCTION,
+         "need_reason": True},
     ]},
     "leave":  {"label": "إجازة",    "subs": []},
     "absent": {"label": "غياب",     "subs": []},
@@ -566,6 +571,36 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         )
         return True
 
+    if kind == "deduction_amount":
+        val = core.find_value(text, core.DEDUCTION)[0]
+        if val is None:
+            await update.effective_message.reply_text("اكتب المبلغ بس، مثلاً 150")
+            return True
+        st["pending"] = {"kind": "deduction_reason", "day": pending.get("day"), "value": val}
+        await STORE.save()
+        await update.effective_message.reply_text("ما سبب الجزاء؟ اكتبه بكلامك.")
+        return True
+
+    if kind == "deduction_reason":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        entry = {
+            "id": "e-" + os.urandom(4).hex(),
+            "type": core.DEDUCTION,
+            "cat": None,
+            "value": pending.get("value"),
+            "unit": "money",
+            "note": (text or "").strip()[:120],
+            "at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        core.add_entries(STORE.data, day, [entry])
+        st.pop("pending", None)
+        await STORE.save()
+        await update.effective_message.reply_text(
+            entries_saved_text(dt.date.fromisoformat(day), [entry]),
+            reply_markup=quick_keyboard(day, with_nature_change=True),
+        )
+        return True
+
     if kind == "transport":
         day = pending.get("day") or core.today_cairo().isoformat()
         pairs = core.parse_transport(text)
@@ -830,7 +865,22 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         sub = next((x for x in NATURES[key]["subs"] if x["code"] == code), None)
         if sub is None:
             return
-        if sub.get("action") == "transport":
+        action = sub.get("action")
+        if action == "entry":
+            st = state_of(STORE.data, uid)
+            core.set_nature(STORE.data, day, key)
+            typ = sub.get("type")
+            if sub.get("need_reason"):
+                st["pending"] = {"kind": "deduction_amount", "day": day, "type": typ}
+                await STORE.save()
+                await query.message.reply_text(f"{sub['label']} — بكم؟")
+                return
+            st["pending"] = {"kind": "amount", "type": typ, "cat": None,
+                             "day": day, "clause": ""}
+            await STORE.save()
+            await query.message.reply_text(ASK.get(typ, "بكم؟"))
+            return
+        if action == "transport":
             st = state_of(STORE.data, uid)
             core.set_nature(STORE.data, day, key)
             st["pending"] = {"kind": "transport", "day": day}
