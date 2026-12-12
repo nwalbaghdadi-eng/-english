@@ -280,7 +280,11 @@ async def go_back(msg, uid: int, day: str = None) -> None:
     day = day or st.get("selected_day") or core.today_cairo().isoformat()
     if (st.get("where") or "menu") == "inner":
         owner = st.get("owner") or {}
-        screen = owner if owner.get("kind") == "nature" else day_screen(day)
+        if owner.get("kind") == "nature":
+            screen = owner
+        else:
+            key = nature_key_of(STORE.data.get("days", {}).get(day) or {})
+            screen = day_screen(day) if key in ("", "work") else {"kind": "main"}
         if not screen.get("day"):
             screen = dict(screen, day=day)
         await render_screen(msg, uid, screen, append=False)
@@ -316,7 +320,8 @@ def mark_inner(uid: int) -> None:
     """بنسجل إنه جوه اليوم، وإن القائمة اللي بتملك السؤال ده هي اللي معروضة."""
     st = state_of(STORE.data, uid)
     st["where"] = "inner"
-    st["owner"] = st.get("current") or {"kind": "nature", "day": None, "key": "work", "path": []}
+    cur = st.get("current") or {}
+    st["owner"] = cur if cur.get("kind") == "nature" else {}
 
 
 def saved_markup(day: str, uid: int = None) -> InlineKeyboardMarkup:
@@ -1114,14 +1119,20 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             push_screen(uid, {"kind": "day_types", "day": day})
         await STORE.save()
         d = dt.date.fromisoformat(day)
-        set_screen(uid, day_screen(day))
+        key_now = (STORE.data.get("days", {}).get(day) or {}).get("nature")
+        if key_now in NATURES and NATURES[key_now].get("subs"):
+            set_screen(uid, day_screen(day))
+        elif key_now in NATURES:
+            mark_inner(uid)
+        else:
+            set_screen(uid, {"kind": "day_types", "day": day})
         await query.message.reply_text(
             (f"{core.fmt_day(d)}\nاختر من الأزرار، أو اكتب كما تريد."
-             if (STORE.data.get("days", {}).get(day) or {}).get("nature") in NATURES
-             else f"{core.fmt_day(d)}\nلم يُحدد نوع هذا اليوم بعد. اضغط «سجل» لتسجيله."),
+             if key_now in NATURES
+             else f"{core.fmt_day(d)}\nلم يُحدد نوع هذا اليوم بعد — اختر نوعه:"),
             reply_markup=(day_entry_markup(day)
-                          if (STORE.data.get("days", {}).get(day) or {}).get("nature") in NATURES
-                          else menu()),
+                          if key_now in NATURES
+                          else nature_keyboard(day)),
         )
         return
 
@@ -1156,7 +1167,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 text = (f"✅ اتحفظ: {line} — {label}\n"
                         f"خرج اليوم: {core.money(spend)} ج")
             else:
-                text = f"لا يوجد بند محفوظ في {label}."
+                info = core.get_day(STORE.data, day)
+                kept = []
+                if info.get("errand_name"):
+                    kept.append(f"اسم المأمورية: {info['errand_name']}")
+                if info.get("arrival"):
+                    kept.append(f"الوصول: {info['arrival']}")
+                if info.get("note"):
+                    kept.append(f"ملاحظة: {info['note']}")
+                text = (f"✅ محفوظ: {' — '.join(kept)} — {label}"
+                        if kept else f"لا يوجد بند محفوظ في {label}.")
             await query.message.reply_text(text, reply_markup=menu())
             return
         if what == "del":
@@ -1279,6 +1299,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 return
             st["pending"] = {"kind": "amount", "type": typ, "cat": None,
                              "day": day, "clause": ""}
+            mark_inner(uid)
             await STORE.save()
             await query.message.reply_text(ASK.get(typ, "بكم؟"))
             return
