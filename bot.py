@@ -479,6 +479,14 @@ def month_delete_question(month: str) -> str:
             "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
 
 
+def errand_delete_question(day: str) -> str:
+    info = core.get_day(STORE.data, day)
+    eid = cur_errand(day)
+    name = core.errand_name_of(info, eid)
+    mine = [e for e in (info.get("entries") or []) if core.entry_errand(e, info) == eid]
+    return f"هتحذف مأمورية «{name}» ومعاها {items_words(len(mine))}. تأكد؟"
+
+
 def entry_delete_question(day: str, eid: str = "") -> str:
     entries = (STORE.data.get("days", {}).get(day) or {}).get("entries") or []
     d = dt.date.fromisoformat(day)
@@ -602,6 +610,12 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return day_delete_markup(day)
     if kind == "entry_delete":
         return entry_delete_markup(day, (screen or {}).get("entry_id") or "")
+    if kind == "errand_delete":
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}")],
+            [InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"erxc:{day}")],
+        ])
     if kind == "summary":
         return summary_keyboard()
     if kind == "summary_view":
@@ -662,6 +676,8 @@ def screen_text(screen) -> str:
         return day_delete_question(day)
     if kind == "entry_delete":
         return entry_delete_question(day, (screen or {}).get("entry_id") or "")
+    if kind == "errand_delete":
+        return errand_delete_question(day)
     if kind == "summary":
         return "أي ملخص تريد؟"
     if kind == "summary_view":
@@ -729,9 +745,17 @@ def hist_of(uid: int):
     return st.setdefault("hist", [])
 
 
+def reset_nav(uid: int) -> None:
+    """أي دخول من القائمة الرئيسية بيبدأ مسار جديد من الرئيسية."""
+    hist_of(uid)[:] = [{"kind": "main"}]
+
+
 def push_screen(uid: int, screen) -> None:
     """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة."""
     hist = hist_of(uid)
+    if (screen or {}).get("kind") == "main":
+        hist[:] = [{"kind": "main"}]
+        return
     if not hist and (screen or {}).get("kind") != "main":
         hist.append({"kind": "main"})
     if not hist or hist[-1] != screen:
@@ -739,50 +763,39 @@ def push_screen(uid: int, screen) -> None:
         del hist[:-NAV_MAX]
 
 
-async def go_back(msg, uid: int, day: str = None) -> None:
-    """الرجوع الوحيد في البوت، بقاعدة واحدة بدون أي تاريخ.
+BACK_SKIP = ("day_types", "entry")
 
-    من جوه اليوم (سؤال مفتوح أو صف إجراءات) → أزرار اليوم.
-    من أزرار اليوم → القائمة الرئيسية.
-    شاشة أنواع اليوم مبتظهرش من الرجوع أبدًا.
+
+async def go_back(msg, uid: int, day: str = None) -> None:
+    """الرجوع الوحيد في البوت: الشاشة اللي كانت ظاهرة قبلي بالظبط.
+
+    كل شاشة بتتسجل في مسار وقت ما بتتعرض، فالرجوع بيمسح اللي هو فيها
+    ويرسم اللي قبلها من المسار نفسه. مفيش حالة خاصة لأي شاشة.
+    شاشة أنواع اليوم وصف الإجراءات مش محطات في المسار.
     """
     st = state_of(STORE.data, uid)
     st.pop("pending", None)
-    day = day or st.get("selected_day") or core.today_cairo().isoformat()
-    if (st.get("where") or "menu") == "inner":
-        owner = st.get("owner") or {}
-        if owner.get("kind") == "nature":
-            screen = owner
-        else:
-            key = nature_key_of(STORE.data.get("days", {}).get(day) or {})
-            screen = day_screen(day) if key in ("", "work") else {"kind": "main"}
-        if not screen.get("day"):
-            screen = dict(screen, day=day)
-        await render_screen(msg, uid, screen, append=False)
+    hist = hist_of(uid)
+    if (st.get("where") or "menu") == "inner" and hist:
+        # سؤال مفتوح فوق شاشة: الرجوع يقفل السؤال ويرجّع نفس الشاشة
+        target = next((h for h in reversed(hist)
+                       if (h or {}).get("kind") not in BACK_SKIP), None)
+        await render_screen(msg, uid, target or {"kind": "main"}, append=False)
         return
-    cur = st.get("current") or {}
-    if cur.get("back"):
-        await render_screen(msg, uid, cur["back"], append=False)
-        return
-    if cur.get("kind") == "entry_delete":
-        await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
-        return
-    if cur.get("kind") == "day_delete":
-        await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
-        return
-    if cur.get("kind") == "errand_total":
-        await render_screen(msg, uid, {"kind": "nature", "day": cur.get("day") or day,
-                                       "key": "work", "path": ["errand"]}, append=False)
-        return
-    if cur.get("kind") == "nature" and cur.get("path"):
-        parent = dict(cur)
-        parent["path"] = cur["path"][:-1]
-        await render_screen(msg, uid, parent, append=False)
+    while hist:
+        hist.pop()
+        if not hist:
+            break
+        if (hist[-1] or {}).get("kind") in BACK_SKIP:
+            continue
+        await render_screen(msg, uid, hist[-1], append=False)
         return
     await render_screen(msg, uid, {"kind": "main"}, append=False)
 
 
 async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
+    if (screen or {}).get("kind") == "summary":
+        reset_nav(uid)
     st = state_of(STORE.data, uid)
     st["where"] = "inner" if (screen or {}).get("kind") == "entry" else "menu"
     if (screen or {}).get("kind") != "entry":
@@ -794,10 +807,14 @@ async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
 
 
 def set_screen(uid: int, screen: dict) -> None:
-    """بنسجل الشاشة المعروضة دلوقتي، عشان «رجوع» يعرف يطلع منها لفين."""
+    """بنسجل الشاشة المعروضة دلوقتي، وبنحطها في مسار الرجوع.
+
+    الرجوع مش بيتحسب بالشاشة دي، بيتحسب باللي كان قبلها في المسار.
+    """
     st = state_of(STORE.data, uid)
     st["current"] = screen
     st["where"] = "inner" if (screen or {}).get("kind") == "entry" else "menu"
+    push_screen(uid, screen)
 
 
 def mark_inner(uid: int) -> None:
@@ -1844,6 +1861,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     if data.startswith("main:"):
         what = data.split(":", 1)[1]
+        reset_nav(uid)
         handler = {"log": cmd_log, "pick": cmd_pick, "summary": cmd_summary,
                    "settings": cmd_settings, "law": cmd_law}.get(what)
         if handler:
@@ -1924,14 +1942,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await render_screen(query.message, uid, {"kind": "entry_delete", "day": day})
             return
         if what == "delc":
-            eid = parts[3] if len(parts) > 3 else ""
-            if eid:
-                await render_screen(
-                    query.message, uid, entry_edit_screen(day, eid), append=False,
-                    text="تمام، ممسحتش حاجة.\n\n" + entry_edit_text(day, eid))
-            else:
-                await render_screen(query.message, uid, day_screen(day), append=False,
-                                    text="تمام، ممسحتش حاجة.")
+            await go_back(query.message, uid)
             return
         if what == "dely":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
@@ -2007,8 +2018,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await render_screen(query.message, uid, {"kind": "main"})
             return
         if what == "back":
-            await render_screen(query.message, uid, cur.get("back") or {"kind": "summary"},
-                                append=False)
+            await go_back(query.message, uid)
             return
         if what == "edit":
             await render_screen(query.message, uid, days_edit_screen(scope, back=cur))
@@ -2029,11 +2039,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         cur = st.get("current") or {}
         scope = cur.get("scope") or {}
         if what == "cancel":
-            back = cur.get("back") or {"kind": "summary"}
-            txt = "تمام، ممسحتش حاجة."
-            if back.get("kind") == "summary_view":
-                txt += "\n\n" + scope_summary_text(back.get("scope") or {})
-            await render_screen(query.message, uid, back, append=False, text=txt)
+            await go_back(query.message, uid)
             return
         if what == "yes":
             days, n_entries, n_errands = scope_counts(scope)
@@ -2114,10 +2120,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     if data.startswith("mndc:"):
-        await render_screen(
-            query.message, uid, {"kind": "months_delete", "back": {"kind": "summary"}},
-            append=False,
-            text="تمام، ممسحتش حاجة.\n\n" + screen_text({"kind": "months_delete"}))
+        await go_back(query.message, uid)
         return
 
     if data.startswith("mndx:"):
@@ -2154,8 +2157,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
 
     if data.startswith("dydc:"):
-        day = data.split(":", 1)[1]
-        await render_screen(query.message, uid, day_screen(day), append=False)
+        await go_back(query.message, uid)
         return
 
     if data.startswith("dydx:"):
@@ -2183,21 +2185,11 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     if data.startswith("erx:"):
         day = data.split(":", 1)[1]
-        info = core.get_day(STORE.data, day)
-        eid = cur_errand(day)
-        name = core.errand_name_of(info, eid)
-        mine = [e for e in (info.get("entries") or []) if core.entry_errand(e, info) == eid]
-        await query.message.reply_text(
-            f"هتحذف مأمورية «{name}» ومعاها {items_words(len(mine))}. تأكد؟",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}")],
-                [InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}")],
-                [InlineKeyboardButton("↩️ رجوع", callback_data=f"erxc:{day}")],
-            ]))
+        await render_screen(query.message, uid, {"kind": "errand_delete", "day": day})
         return
 
     if data.startswith("erxc:"):
-        await open_errand(query.message, uid, data.split(":", 1)[1])
+        await go_back(query.message, uid)
         return
 
     if data.startswith("erxd:"):
@@ -2524,10 +2516,13 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 log.exception("pdf failed: %s", exc)
                 await query.message.reply_text("مش قادر أعمل الـ PDF دلوقتي.")
                 return
+            cur_scope = (state_of(STORE.data, uid).get("current") or {}).get("scope") \
+                or scope_month(today)
             await query.message.reply_document(
                 document=io.BytesIO(blob),
                 filename=f"salary-{today.year}-{today.month:02d}.pdf",
                 caption=f"📄 كشف شهر {today.month}/{today.year}",
+                reply_markup=summary_view_markup(cur_scope),
             )
         return
 
