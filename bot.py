@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -2637,6 +2638,8 @@ async def _diag_run(kind, update, context, fn) -> None:
 async def on_error(update, context) -> None:
     """أي استثناء بيتسجل في التشخيص، والمستخدم بياخد رد بدل السكوت."""
     err = context.error if context is not None else None
+    if "Conflict" in type(err).__name__:
+        POLL_CONFLICT["hit"] = True
     tb = ""
     try:
         import traceback as _tb
@@ -2686,14 +2689,9 @@ async def post_init(app: Application) -> None:
     ])
 
 
-def main() -> None:
+def build_app():
+    """نسخة جديدة من الـ Application، عشان كل محاولة تبدأ نضيفة."""
     token = os.environ["TELEGRAM_BOT_TOKEN"]
-    asyncio.run(STORE.load())
-    if not STORE.remote:
-        log.warning("UPSTASH_REDIS_REST_URL/TOKEN مش متظبطين — البيانات هتضيع مع أي restart")
-
-    start_health_server()
-
     app = Application.builder().token(token).post_init(post_init).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
@@ -2705,9 +2703,46 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_error_handler(on_error)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    return app
 
+
+POLL_CONFLICT = {"hit": False}
+
+
+def run_with_retry(build=None, run=None, sleep=None, max_attempts: int = 20) -> None:
+    """تيليجرام بيرفض الـ polling لو نسخة قديمة لسه بتسحب التحديثات وقت النشر.
+
+    بدل ما البوت يموت ويسكت، بنعيد المحاولة بنسخة جديدة كل شوية.
+    """
+    build = build or build_app
+    run = run or (lambda app: app.run_polling(allowed_updates=Update.ALL_TYPES))
+    sleep = sleep or time.sleep
+    for attempt in range(1, max_attempts + 1):
+        app = build()
+        POLL_CONFLICT["hit"] = False
+        try:
+            run(app)
+            if not POLL_CONFLICT["hit"]:
+                return
+            log.warning("الـ polling وقف بسبب Conflict (محاولة %s) — إعادة بعد 10 ثواني", attempt)
+            sleep(10)
+            continue
+        except Exception as exc:  # noqa: BLE001
+            if "Conflict" not in type(exc).__name__ and "Conflict" not in str(exc):
+                raise
+            log.warning("تيليجرام رفض الـ polling (محاولة %s) — إعادة المحاولة بعد 10 ثواني", attempt)
+            sleep(10)
+    raise RuntimeError("polling conflict: استنفدت المحاولات")
+
+
+def main() -> None:
+    asyncio.run(STORE.load())
+    if not STORE.remote:
+        log.warning("UPSTASH_REDIS_REST_URL/TOKEN مش متظبطين — البيانات هتضيع مع أي restart")
+
+    start_health_server()
     log.info("salary bot is running")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    run_with_retry()
 
 
 
