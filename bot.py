@@ -279,6 +279,115 @@ def day_delete_question(day: str) -> str:
             "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
 
 
+def scope_day(day: str) -> dict:
+    return {"kind": "day", "day": day, "start": day, "end": day,
+            "title": core.fmt_day(dt.date.fromisoformat(day))}
+
+
+def scope_week(today=None) -> dict:
+    start, end = core.week_bounds(today or core.today_cairo())
+    return {"kind": "week", "start": start.isoformat(), "end": end.isoformat(),
+            "title": f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"}
+
+
+def scope_month(today=None) -> dict:
+    today = today or core.today_cairo()
+    start, end = core.month_bounds(today)
+    return {"kind": "month", "start": start.isoformat(), "end": end.isoformat(),
+            "title": f"شهر {today.month}/{today.year}"}
+
+
+def scope_pay(today=None) -> dict:
+    today = today or core.today_cairo()
+    start, end = core.month_bounds(today)
+    return {"kind": "pay", "start": start.isoformat(), "end": end.isoformat(),
+            "title": f"حساب مرتب شهر {today.month}/{today.year}",
+            "year": today.year, "month": today.month}
+
+
+def scope_days(scope) -> list:
+    scope = scope or {}
+    if scope.get("kind") in ("all", "", None):
+        return days_with_entries()
+    start, end = scope.get("start"), scope.get("end")
+    if not start or not end:
+        return days_with_entries()
+    out = []
+    for key, info in (STORE.data.get("days") or {}).items():
+        if not (start <= key <= end):
+            continue
+        info = info or {}
+        if (info.get("entries") or []) or core.day_errands(info):
+            out.append(key)
+    return sorted(out, reverse=True)
+
+
+def scope_counts(scope):
+    days = scope_days(scope)
+    n_entries = sum(len((STORE.data.get("days", {}).get(d) or {}).get("entries") or [])
+                    for d in days)
+    n_errands = sum(len(core.day_errands(STORE.data.get("days", {}).get(d) or {}))
+                    for d in days)
+    return len(days), n_entries, n_errands
+
+
+def scope_summary_text(scope) -> str:
+    scope = scope or {}
+    kind = scope.get("kind")
+    if kind == "day":
+        return core.day_summary(STORE.data, scope.get("day") or core.today_cairo().isoformat())
+    if kind == "pay":
+        return core.pay_summary(STORE.data, scope.get("year") or core.today_cairo().year,
+                                scope.get("month") or core.today_cairo().month)
+    if kind in ("week", "month"):
+        start = dt.date.fromisoformat(scope["start"])
+        end = dt.date.fromisoformat(scope["end"])
+        return core.range_summary(STORE.data, start, end, scope.get("title") or "")
+    return "مفيش ملخص."
+
+
+def summary_view_screen(scope) -> dict:
+    return {"kind": "summary_view", "scope": scope, "back": {"kind": "summary"}}
+
+
+def summary_view_markup(scope) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("✏️ تعديل", callback_data="su:edit"),
+             InlineKeyboardButton("🗑 حذف", callback_data="su:del")],
+            [InlineKeyboardButton("↩️ رجوع للقائمة السابقة", callback_data="su:back"),
+             InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data="su:home")]]
+    if (scope or {}).get("kind") in ("month", "pay"):
+        rows.append([InlineKeyboardButton("📄 PDF للشهر", callback_data="sm:pdf")])
+    return InlineKeyboardMarkup(rows)
+
+
+def prev_screen(uid: int) -> dict:
+    st = state_of(STORE.data, uid)
+    cur = st.get("current") or {}
+    return cur if cur.get("kind") else {"kind": "summary"}
+
+
+def period_delete_question(scope) -> str:
+    days, n_entries, n_errands = scope_counts(scope)
+    title = (scope or {}).get("title") or "الفترة دي"
+    if not days:
+        return f"مفيش بيانات في {title}."
+    parts = [count_words(days, "يوم واحد", "يومين", "أيام", "يوم")]
+    if n_entries:
+        parts.append(items_words(n_entries))
+    if n_errands:
+        parts.append(errands_words(n_errands))
+    return (f"هتحذف كل بيانات {title}: " + "، و".join(parts) + ".\n"
+            "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
+
+
+def period_delete_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("لأ بلاش", callback_data="pd:cancel")],
+        [InlineKeyboardButton("أيوه احذف", callback_data="pd:yes")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data="pd:cancel")],
+    ])
+
+
 def days_with_entries(limit: int = 10) -> list:
     days = [k for k, v in (STORE.data.get("days") or {}).items()
             if (v.get("entries") or []) or core.day_errands(v or {})]
@@ -306,14 +415,19 @@ def entry_by_id(day: str, eid: str):
     return None
 
 
-def day_edit_screen(day: str) -> dict:
+def days_edit_screen(scope=None, back=None) -> dict:
+    return {"kind": "days_edit", "scope": scope or {"kind": "all"},
+            "back": back or {"kind": "summary"}}
+
+
+def day_edit_screen(day: str, back=None) -> dict:
     return {"kind": "day_edit", "day": day,
-            "back": {"kind": "days_edit", "back": {"kind": "summary"}}}
+            "back": back or days_edit_screen()}
 
 
-def entry_edit_screen(day: str, eid: str) -> dict:
+def entry_edit_screen(day: str, eid: str, back=None) -> dict:
     return {"kind": "entry_edit", "day": day, "entry_id": eid,
-            "back": day_edit_screen(day)}
+            "back": back or day_edit_screen(day)}
 
 
 def day_edit_text(day: str) -> str:
@@ -489,11 +603,15 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return entry_delete_markup(day, (screen or {}).get("entry_id") or "")
     if kind == "summary":
         return summary_keyboard()
+    if kind == "summary_view":
+        return summary_view_markup(screen.get("scope") or {})
+    if kind == "period_delete":
+        return period_delete_markup()
     if kind == "days_edit":
         rows = [[InlineKeyboardButton(
             f"{core.fmt_day(dt.date.fromisoformat(d))} — "
             f"{len((STORE.data.get('days', {}).get(d) or {}).get('entries') or [])} بند",
-            callback_data=f"dae:{d}")] for d in days_with_entries()]
+            callback_data=f"dae:{d}")] for d in scope_days(screen.get("scope"))]
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:back")])
         return InlineKeyboardMarkup(rows)
     if kind == "day_edit":
@@ -501,6 +619,7 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         entries = (STORE.data.get("days", {}).get(d) or {}).get("entries") or []
         rows = [[InlineKeyboardButton(core.entry_line(e).lstrip("• ").strip(),
                                       callback_data=f"dae:{d}:{e.get('id')}")] for e in entries]
+        rows.append([InlineKeyboardButton("🗑 حذف بيانات اليوم", callback_data=f"dyd:{d}:e")])
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:edit")])
         return InlineKeyboardMarkup(rows)
     if kind == "entry_edit":
@@ -544,7 +663,14 @@ def screen_text(screen) -> str:
         return entry_delete_question(day, (screen or {}).get("entry_id") or "")
     if kind == "summary":
         return "أي ملخص تريد؟"
+    if kind == "summary_view":
+        return scope_summary_text(screen.get("scope") or {})
+    if kind == "period_delete":
+        return period_delete_question(screen.get("scope") or {})
     if kind == "days_edit":
+        scope = screen.get("scope") or {}
+        if scope.get("kind") in ("week", "month", "pay"):
+            return f"أيام {scope.get('title')} — اختار اليوم اللي تحب تعدّل فيه:"
         return "اختر اليوم اللي تحب تعدّل فيه:"
     if kind == "day_edit":
         return day_edit_text(screen.get("day") or day)
@@ -877,8 +1003,6 @@ def summary_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("الشهر", callback_data="sm:month"),
          InlineKeyboardButton("حساب المرتب", callback_data="sm:pay")],
         [InlineKeyboardButton("📄 PDF للشهر", callback_data="sm:pdf")],
-        [InlineKeyboardButton("✏️ تعديل يوم", callback_data="sm:edit")],
-        [InlineKeyboardButton("🗑 حذف بيانات الشهر", callback_data="sm:mdel")],
     ])
 
 
@@ -1873,17 +1997,75 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
+    if data.startswith("su:"):
+        what = data.split(":", 1)[1]
+        st = state_of(STORE.data, uid)
+        cur = st.get("current") or {}
+        scope = cur.get("scope") or {}
+        if what == "home":
+            await render_screen(query.message, uid, {"kind": "main"})
+            return
+        if what == "back":
+            await render_screen(query.message, uid, cur.get("back") or {"kind": "summary"},
+                                append=False)
+            return
+        if what == "edit":
+            await render_screen(query.message, uid, days_edit_screen(scope, back=cur))
+            return
+        if what == "del":
+            if not any(scope_counts(scope)):
+                await query.message.reply_text(
+                    period_delete_question(scope), reply_markup=summary_view_markup(scope))
+                return
+            await render_screen(query.message, uid,
+                                {"kind": "period_delete", "scope": scope, "back": cur})
+            return
+        return
+
+    if data.startswith("pd:"):
+        what = data.split(":", 1)[1]
+        st = state_of(STORE.data, uid)
+        cur = st.get("current") or {}
+        scope = cur.get("scope") or {}
+        if what == "cancel":
+            back = cur.get("back") or {"kind": "summary"}
+            txt = "تمام، ممسحتش حاجة."
+            if back.get("kind") == "summary_view":
+                txt += "\n\n" + scope_summary_text(back.get("scope") or {})
+            await render_screen(query.message, uid, back, append=False, text=txt)
+            return
+        if what == "yes":
+            days, n_entries, n_errands = scope_counts(scope)
+            for key in scope_days(scope):
+                STORE.data.get("days", {}).pop(key, None)
+            st.pop("pending", None)
+            st["last_item"] = {}
+            set_screen(uid, {"kind": "main"})
+            await STORE.save()
+            parts = [count_words(days, "يوم واحد", "يومين", "أيام", "يوم")]
+            if n_entries:
+                parts.append(items_words(n_entries))
+            if n_errands:
+                parts.append(errands_words(n_errands))
+            await query.message.reply_text(
+                f"✅ اتحذفت بيانات {scope.get('title') or 'الفترة'}: " + "، و".join(parts) + ".",
+                reply_markup=main_inline())
+            return
+        return
+
     if data.startswith("dae:"):
         parts = data.split(":")
         day = parts[1]
+        prev = prev_screen(uid)
         if len(parts) > 2 and parts[2]:
             if entry_by_id(day, parts[2]) is None:
                 await query.message.reply_text("البند ده مش موجود.",
                                                reply_markup=screen_markup(day_edit_screen(day)))
                 return
-            await render_screen(query.message, uid, entry_edit_screen(day, parts[2]))
+            await render_screen(query.message, uid,
+                                entry_edit_screen(day, parts[2], back=prev))
             return
-        await render_screen(query.message, uid, day_edit_screen(day))
+        await render_screen(query.message, uid, day_edit_screen(day, back=prev))
         return
 
     if data.startswith("dee:"):
@@ -1914,7 +2096,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         await render_screen(query.message, uid,
                             {"kind": "entry_delete", "day": day, "entry_id": eid,
-                             "back": entry_edit_screen(day, eid)})
+                             "back": prev_screen(uid)})
         return
 
     if data.startswith("mnd:"):
@@ -1964,7 +2146,10 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 day_delete_question(day),
                 reply_markup=InlineKeyboardMarkup(nature_submenu(day, "work", []).inline_keyboard))
             return
-        await render_screen(query.message, uid, {"kind": "day_delete", "day": day})
+        screen = {"kind": "day_delete", "day": day}
+        if len(data.split(":")) > 2:
+            screen["back"] = day_edit_screen(day, back=prev_screen(uid))
+        await render_screen(query.message, uid, screen)
         return
 
     if data.startswith("dydc:"):
@@ -2323,18 +2508,14 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                                 {"kind": "months_delete", "back": {"kind": "summary"}})
             return
         if what == "day":
-            day = selected_day(STORE.data, uid).isoformat()
-            await query.message.reply_text(core.day_summary(STORE.data, day))
+            scope = scope_day(selected_day(STORE.data, uid).isoformat())
+            await render_screen(query.message, uid, summary_view_screen(scope))
         elif what == "week":
-            start, end = core.week_bounds(today)
-            await query.message.reply_text(core.range_summary(
-                STORE.data, start, end, f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"))
+            await render_screen(query.message, uid, summary_view_screen(scope_week(today)))
         elif what == "month":
-            start, end = core.month_bounds(today)
-            await query.message.reply_text(core.range_summary(
-                STORE.data, start, end, f"شهر {today.month}/{today.year}"))
+            await render_screen(query.message, uid, summary_view_screen(scope_month(today)))
         elif what == "pay":
-            await query.message.reply_text(core.pay_summary(STORE.data, today.year, today.month))
+            await render_screen(query.message, uid, summary_view_screen(scope_pay(today)))
         elif what == "pdf":
             try:
                 blob = pdfmake.build_pdf(STORE.data, today.year, today.month)
