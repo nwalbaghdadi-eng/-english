@@ -279,6 +279,23 @@ def day_delete_question(day: str) -> str:
             "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
 
 
+def entry_delete_question(day: str) -> str:
+    entries = (STORE.data.get("days", {}).get(day) or {}).get("entries") or []
+    d = dt.date.fromisoformat(day)
+    if not entries:
+        return "مفيش بنود في اليوم ده."
+    line = core.entry_line(entries[-1]).lstrip("• ").strip()
+    return f"هتحذف البند ده: {line}\nمن يوم {core.fmt_day(d)}. تأكد؟"
+
+
+def entry_delete_markup(day: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("لأ بلاش", callback_data=f"act:delc:{day}")],
+        [InlineKeyboardButton("أيوه احذف", callback_data=f"act:dely:{day}")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"act:delc:{day}")],
+    ])
+
+
 def day_delete_markup(day: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("لأ بلاش", callback_data=f"dydc:{day}")],
@@ -340,7 +357,7 @@ ASK = {
 
 ACTION_OK = "تأكيد"
 ACTION_EDIT = "تعديل"
-ACTION_DEL = "حذف"
+ACTION_DEL = "🗑 حذف البند"
 ACTION_BACK = "↩️ رجوع للقائمة السابقة"
 ACTION_HOME = "🏠 القائمة الرئيسية"
 ACTION_TYPE = "تغيير نوع اليوم"
@@ -380,6 +397,8 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(errand_rows(day))
     if kind == "day_delete":
         return day_delete_markup(day)
+    if kind == "entry_delete":
+        return entry_delete_markup(day)
     if kind == "nature":
         if (screen.get("path") or []) == ["errand"]:
             return errand_markup(day)
@@ -398,6 +417,8 @@ def screen_text(screen) -> str:
         return "حساب المأمورية."
     if kind == "day_delete":
         return day_delete_question(day)
+    if kind == "entry_delete":
+        return entry_delete_question(day)
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
     if kind == "nature":
@@ -478,6 +499,9 @@ async def go_back(msg, uid: int, day: str = None) -> None:
         await render_screen(msg, uid, screen, append=False)
         return
     cur = st.get("current") or {}
+    if cur.get("kind") == "entry_delete":
+        await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
+        return
     if cur.get("kind") == "day_delete":
         await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
         return
@@ -1625,11 +1649,25 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             if not entries:
                 await query.message.reply_text("لا توجد بنود في هذا اليوم.")
                 return
+            await render_screen(query.message, uid, {"kind": "entry_delete", "day": day})
+            return
+        if what == "delc":
+            await render_screen(query.message, uid, day_screen(day), append=False,
+                                text="تمام، ممسحتش حاجة.")
+            return
+        if what == "dely":
+            entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+            if not entries:
+                await query.message.reply_text("لا توجد بنود في هذا اليوم.")
+                return
             removed = entries.pop()
+            st2 = state_of(STORE.data, uid)
+            st2.pop("pending", None)
+            set_screen(uid, day_screen(day))
             await STORE.save()
             await query.message.reply_text(
-                "تم الحذف: " + core.entry_line(removed),
-                reply_markup=saved_markup(day, uid))
+                "✅ اتحذف: " + core.entry_line(removed).lstrip("• ").strip(),
+                reply_markup=screen_markup(day_screen(day)))
             return
         if what == "edit":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
