@@ -215,10 +215,23 @@ _TIME_RANGE = re.compile(
 _TR_NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
 
 
-def parse_transport(text: str):
-    """يقرا كلام المواصلات ويرجع ليستة (وصف, مبلغ).
+_DESC_FILLER = ("دفعت", "صرفت", "اشتريت", "كلفني", "تكلفة", "تمن", "ثمن",
+                "في", "على", "بـ", "ب", "و")
 
-    بيقبل رقم لوحده، أو كل توصيلة وتكلفتها في نفس الرسالة.
+
+def _clean_desc(seg: str) -> str:
+    seg = re.sub(r"^\s*و\s*", "", seg or "")
+    seg = re.sub(r"\b(جنيه|ج\.م|ج)\b", " ", seg)
+    seg = re.sub(r"\s+", " ", seg).strip(" .،,-")
+    words = [w for w in seg.split() if w not in _DESC_FILLER]
+    return " ".join(words)[:40].strip()
+
+
+def parse_transport(text: str):
+    """يقرا كلام المصروف ويرجع ليستة (وصف, مبلغ).
+
+    المبلغ بيتلاقى في أي مكان في الجملة: «60 ج حواواشي»، «حواواشي 60»،
+    «دفعت 60 في حواواشي» — والكلام الفاضل بيبقى وصف المصروف.
     """
     n = (text or "").translate(_AR_DIGITS)
     n = _TASHKEEL.sub("", n)
@@ -227,18 +240,16 @@ def parse_transport(text: str):
     matches = list(_TR_NUM.finditer(n))
     pairs = []
     prev_end = 0
-    for m in matches:
+    for i, m in enumerate(matches):
         value = _to_float(m.group(1))
         tail = n[m.end():m.end() + 8]
         if re.match(r"\s*(الف|ألف)", tail):
             value *= 1000
-        seg = n[prev_end:m.start()]
-        seg = re.sub(r"^\s*و\s*", "", seg)
-        seg = re.sub(r"\b(جنيه|ج\.م|ج)\b", " ", seg)
-        seg = re.sub(r"\s+", " ", seg).strip(" .،,-")
-        if len(seg) > 40:
-            seg = seg[-40:].strip()
-        pairs.append((seg or "مواصلات", value))
+        nxt = matches[i + 1].start() if i + 1 < len(matches) else len(n)
+        before = _clean_desc(n[prev_end:m.start()])
+        after = _clean_desc(n[m.end():nxt])
+        desc = before or after
+        pairs.append((desc or "مواصلات", value))
         prev_end = m.end()
     return pairs
 
@@ -591,6 +602,87 @@ def fmt_day(d: dt.date) -> str:
     return f"{day_name(d)} {d.day}/{d.month}"
 
 
+
+# ---------------------------------------------------------------------------
+# المأموريات: اليوم ممكن يكون فيه أكتر من مأمورية، وكل واحدة ليها بنودها
+# ---------------------------------------------------------------------------
+def day_errands(info) -> list:
+    """مأموريات اليوم. بتحوّل الشكل القديم (اسم واحد) لليستة من غير ما نلمس المخزن."""
+    info = info or {}
+    out = [dict(e) for e in (info.get("errands") or []) if (e.get("name") or "").strip()]
+    if not out and (info.get("errand_name") or "").strip():
+        out = [{"id": "er1", "name": info["errand_name"].strip()}]
+    return out
+
+
+def errand_name_of(info, eid: str) -> str:
+    for e in day_errands(info):
+        if e.get("id") == eid:
+            return e.get("name") or ""
+    return ""
+
+
+def entry_errand(e, info) -> str:
+    """المأمورية اللي البند ده بتاعها. لو مفيش تعليم وواحدة بس، تبقى بتاعتها."""
+    eid = (e or {}).get("errand") or ""
+    if eid:
+        return eid
+    errands = day_errands(info)
+    if len(errands) == 1:
+        return errands[0]["id"]
+    return ""
+
+
+def errand_totals(ledger, day: str, eid: str) -> dict:
+    """حساب مأمورية واحدة: مصروفها، مواصلاتها، بونصها، إكراميتها، وجبتها، عهدتها."""
+    info = ledger.get("days", {}).get(day) or {}
+    t = {"expense": 0.0, "transport": 0.0, "bonus": 0.0,
+         "gratuity": 0.0, "meal": 0.0, "custody": 0.0}
+    errands = day_errands(info)
+    for e in info.get("entries") or []:
+        typ = e.get("type")
+        val = float(e.get("value") or 0)
+        note = (e.get("note") or "").strip()
+        src = e.get("src") or ""
+        owner = entry_errand(e, info)
+        if typ == EXPENSE and (e.get("cat") or "") != "errand":
+            # مواصلات اليوم: بتتحسب للمأمورية اللي كانت مفتوحة وقت التسجيل،
+            # ولو مفيش تعليم وواحدة بس، تتحسب لها. مع كذا مأمورية تفضل غير منسوبة.
+            if owner == eid:
+                t["transport"] += val
+            continue
+        if owner != eid:
+            continue
+        if src == "errand.errand_cost" or (typ == EXPENSE and (e.get("cat") or "") == "errand"):
+            t["expense"] += val
+        elif src == "errand.bonus" or typ == BONUS:
+            t["bonus"] += val
+        elif src == "errand.gratuity" or (typ == INCOME and "اكراميه" in norm(note)):
+            t["gratuity"] += val
+        elif src == "errand.meal_bonus" or (typ == INCOME and "وجبه" in norm(note)):
+            t["meal"] += val
+        elif src == "errand.custody" or typ == CUSTODY:
+            t["custody"] += val
+    return t
+
+
+def unattributed_transport(ledger, day: str) -> float:
+    """مواصلات اليوم اللي مش منسوبة لمأمورية (بتظهر مرة واحدة في حساب اليوم)."""
+    info = ledger.get("days", {}).get(day) or {}
+    if len(day_errands(info)) <= 1:
+        return 0.0
+    total = 0.0
+    for e in info.get("entries") or []:
+        if e.get("type") == EXPENSE and (e.get("cat") or "") != "errand":
+            if not entry_errand(e, info):
+                total += float(e.get("value") or 0)
+    return total
+
+
+def errand_net(t: dict) -> float:
+    return (t["bonus"] + t["gratuity"] + t["meal"]) - (t["expense"] + t["transport"])
+
+
 def entry_line(e) -> str:
     typ = e["type"]
     v = float(e.get("value") or 0)
@@ -629,9 +721,20 @@ def day_summary(ledger, day: str) -> str:
         else:
             lines.append(f"الوصول: {arrival} — التأخير: غير معروف (بداية العمل غير محددة)")
         lines.append("")
-    errand = (info.get("errand_name") or "").strip()
-    if errand:
-        lines.append(f"المأمورية: {errand}")
+    errands = day_errands(info)
+    if errands:
+        lines.append("المأموريات:")
+        for er in errands:
+            t_er = errand_totals(ledger, day, er["id"])
+            net = errand_net(t_er)
+            lines.append(
+                f"• {er['name']}: مصروف {money(t_er['expense'])} ج، "
+                f"مواصلات {money(t_er['transport'])} ج، "
+                f"دخل {money(t_er['bonus'] + t_er['gratuity'] + t_er['meal'])} ج، "
+                f"الصافي {'زيادة' if net >= 0 else 'ناقص'} {money(abs(net))} ج")
+        left = unattributed_transport(ledger, day)
+        if left:
+            lines.append(f"• مواصلات مش منسوبة لمأمورية: {money(left)} ج")
         lines.append("")
     if not entries:
         lines.append("مفيش حاجة متسجلة اليوم ده.")
