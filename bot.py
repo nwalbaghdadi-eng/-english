@@ -256,9 +256,7 @@ def hist_of(uid: int):
 
 
 def push_screen(uid: int, screen) -> None:
-    """كل شاشة بتتسجل وقت رسمها. شاشة أنواع اليوم مبتتسجلش: مش وجهة رجوع."""
-    if (screen or {}).get("kind") == "day_types":
-        return
+    """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة."""
     hist = hist_of(uid)
     if not hist and (screen or {}).get("kind") != "main":
         hist.append({"kind": "main"})
