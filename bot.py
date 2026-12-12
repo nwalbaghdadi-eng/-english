@@ -352,9 +352,10 @@ def summary_view_screen(scope) -> dict:
 
 
 def summary_view_markup(scope) -> InlineKeyboardMarkup:
+    day = (scope or {}).get("day") or core.today_cairo().isoformat()
     rows = [[InlineKeyboardButton("✏️ تعديل", callback_data="su:edit"),
              InlineKeyboardButton("🗑 حذف", callback_data="su:del")],
-            [InlineKeyboardButton("↩️ رجوع للقائمة السابقة", callback_data="su:back"),
+            [InlineKeyboardButton("↩️ رجوع للقائمة السابقة", callback_data=f"bk:{day}"),
              InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data="su:home")]]
     if (scope or {}).get("kind") in ("month", "pay"):
         rows.append([InlineKeyboardButton("📄 PDF للشهر", callback_data="sm:pdf")])
@@ -381,11 +382,11 @@ def period_delete_question(scope) -> str:
             "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
 
 
-def period_delete_markup() -> InlineKeyboardMarkup:
+def period_delete_markup(day: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("لأ بلاش", callback_data="pd:cancel")],
         [InlineKeyboardButton("أيوه احذف", callback_data="pd:yes")],
-        [InlineKeyboardButton("↩️ رجوع", callback_data="pd:cancel")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
     ])
 
 
@@ -499,11 +500,10 @@ def entry_delete_question(day: str, eid: str = "") -> str:
 
 def entry_delete_markup(day: str, eid: str = "") -> InlineKeyboardMarkup:
     tail = f":{eid}" if eid else ""
-    back = f"dae:{day}:{eid}" if eid else f"act:delc:{day}"
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("لأ بلاش", callback_data=f"act:delc:{day}{tail}")],
         [InlineKeyboardButton("أيوه احذف", callback_data=f"act:dely:{day}{tail}")],
-        [InlineKeyboardButton("↩️ رجوع", callback_data=back)],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
     ])
 
 
@@ -511,7 +511,7 @@ def day_delete_markup(day: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("لأ بلاش", callback_data=f"dydc:{day}")],
         [InlineKeyboardButton("أيوه احذف", callback_data=f"dydx:{day}")],
-        [InlineKeyboardButton("↩️ رجوع", callback_data=f"dydc:{day}")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
     ])
 
 
@@ -614,7 +614,7 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
             [InlineKeyboardButton("لأ بلاش", callback_data=f"erxc:{day}")],
             [InlineKeyboardButton("أيوه احذف", callback_data=f"erxd:{day}")],
-            [InlineKeyboardButton("↩️ رجوع", callback_data=f"erxc:{day}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
         ])
     if kind == "summary":
         return summary_keyboard()
@@ -625,13 +625,13 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
     if kind == "summary_view":
         return summary_view_markup(screen.get("scope") or {})
     if kind == "period_delete":
-        return period_delete_markup()
+        return period_delete_markup(day)
     if kind == "days_edit":
         rows = [[InlineKeyboardButton(
             f"{core.fmt_day(dt.date.fromisoformat(d))} — "
             f"{len((STORE.data.get('days', {}).get(d) or {}).get('entries') or [])} بند",
             callback_data=f"dae:{d}")] for d in scope_days(screen.get("scope"))]
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:back")])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
         return InlineKeyboardMarkup(rows)
     if kind == "day_edit":
         d = screen.get("day") or day
@@ -639,26 +639,26 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         rows = [[InlineKeyboardButton(core.entry_line(e).lstrip("• ").strip(),
                                       callback_data=f"dae:{d}:{e.get('id')}")] for e in entries]
         rows.append([InlineKeyboardButton("🗑 حذف بيانات اليوم", callback_data=f"dyd:{d}:e")])
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:edit")])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
         return InlineKeyboardMarkup(rows)
     if kind == "entry_edit":
         d, eid = screen.get("day") or day, screen.get("entry_id") or ""
         return InlineKeyboardMarkup([
             [InlineKeyboardButton("✏️ تعديل القيمة", callback_data=f"dee:{d}:{eid}")],
             [InlineKeyboardButton("🗑 حذف البند", callback_data=f"ded:{d}:{eid}")],
-            [InlineKeyboardButton("↩️ رجوع", callback_data=f"dae:{d}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
         ])
     if kind == "months_delete":
         rows = [[InlineKeyboardButton(f"{month_label(m)} — {len(ds)} يوم", callback_data=f"mnd:{m}")]
                 for m, ds in months_with_entries()]
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:back")])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
         return InlineKeyboardMarkup(rows)
     if kind == "month_delete":
         m = screen.get("month") or ""
         return InlineKeyboardMarkup([
             [InlineKeyboardButton("لأ بلاش", callback_data=f"mndc:{m}")],
             [InlineKeyboardButton("أيوه احذف", callback_data=f"mndx:{m}")],
-            [InlineKeyboardButton("↩️ رجوع", callback_data=f"mndc:{m}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
         ])
     if kind == "nature":
         if (screen.get("path") or []) == ["errand"]:
@@ -2098,7 +2098,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             f"تعديل: {core.entry_line(target).lstrip('• ').strip()}\n"
             f"اكتب القيمة الجديدة ({unit}).",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                "↩️ رجوع", callback_data=f"dae:{day}:{eid}")]]))
+                "↩️ رجوع", callback_data=f"bk:{day}")]]))
         return
 
     if data.startswith("ded:"):
@@ -2500,7 +2500,8 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         what = data.split(":", 1)[1]
         today = core.today_cairo()
         if what == "back":
-            await render_screen(query.message, uid, {"kind": "main"}, append=False)
+            # الزرار ده من رسايل قديمة: بيمشي في نفس مسار الرجوع الجديد
+            await go_back(query.message, uid)
             return
         if what == "edit":
             await render_screen(query.message, uid,
@@ -2584,6 +2585,17 @@ def diag_add(kind: str, **fields) -> None:
             ring = []
         entry = {"ts": dt.datetime.now().isoformat(timespec="seconds"), "k": kind}
         entry.update(fields)
+        # مسار الرجوع وقت الضغطة: الشاشات بالترتيب
+        try:
+            hist = STORE.data.get("state", {})
+            uid = OWNER_ID
+            trail = (hist.get(str(uid)) or {}).get("hist") or []
+            entry.setdefault("hist", [
+                (h.get("kind") or "") + ("." + ".".join(h.get("path") or [])
+                                         if (h or {}).get("path") else "")
+                for h in trail[-8:]])
+        except Exception:  # noqa: BLE001
+            pass
         STORE.data["diag"] = (ring + [entry])[-40:]
     except Exception:  # noqa: BLE001
         log.exception("diag_add failed")
