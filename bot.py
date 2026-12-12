@@ -61,6 +61,7 @@ BTN_TODAY = "📅 النهارده"
 BTN_PICK = "🗓 اختار يوم"
 BTN_SUMMARY = "📊 ملخص"
 BTN_SETTINGS = "⚙️ الإعدادات"
+BTN_LAW = "⚖️ قانون العمل"
 
 def menu(today=None) -> ReplyKeyboardMarkup:
     """زراير تحت، وزر النهارده بيبقى اسم اليوم وتاريخه."""
@@ -69,7 +70,7 @@ def menu(today=None) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         [[KeyboardButton(BTN_LOG), KeyboardButton(today_btn)],
          [KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
-         [KeyboardButton(BTN_SETTINGS)]],
+         [KeyboardButton(BTN_SETTINGS), KeyboardButton(BTN_LAW)]],
         resize_keyboard=True,
     )
 
@@ -321,6 +322,83 @@ async def ask_next_question(chat, uid: int) -> None:
         await chat.send_message(f"❓ {label} قد إيه؟ اكتب الرقم بس.")
 
 
+LAW_URL = "https://www.mohamedabdelfattah.com/library/d/law-2025-14"
+LAW_NAME = "قانون العمل رقم 14 لسنة 2025 (نافذ من 1 سبتمبر 2025)"
+
+LAW = {
+    "hours": {
+        "title": "ساعات العمل",
+        "article": "117",
+        "quote": "لا يجوز تشغيل العامل تشغيلاً فعلياً أكثر من ثماني ساعات في اليوم، أو ثمانٍ وأربعين ساعة في الأسبوع، ولا تدخل فيها الفترات المخصصة لتناول الطعام والراحة.",
+        "words": ["ساعات العمل", "كام ساعة", "شغل كام ساعة", "ثمانية ساعات", "8 ساعات"],
+    },
+    "overtime": {
+        "title": "الأوفر تايم (التشغيل الإضافي)",
+        "article": "121",
+        "quote": "يستحق العامل بالإضافة إلى أجره عن ساعات العمل الأصلية أجراً عن ساعات التشغيل الإضافية حسبما يتم الاتفاق عليه في عقد العمل الفردي أو الجماعي، بحيث لا يقل عن الأجر الذي يستحقه العامل مضافاً إليه (35%) عن ساعة العمل النهارية، و(70%) عن ساعة العمل الليلية تحسب على أساس أجر ساعة عمله الأصلية.",
+        "words": ["اوفر تايم", "أوفر تايم", "اضافي", "إضافي", "ساعات اضافية", "زيادة ساعات"],
+    },
+    "rest": {
+        "title": "الراحة الأسبوعية",
+        "article": "120",
+        "quote": "يجب تنظيم العمل بالمنشأة بحيث يحصل كل عامل على راحة أسبوعية لا تقل عن أربع وعشرين ساعة كاملة بعد ستة أيام عمل متصلة على الأكثر، وفي جميع الأحوال تكون الراحة الأسبوعية مدفوعة الأجر.",
+        "words": ["راحة", "اجازة اسبوعية", "إجازة أسبوعية", "يوم الراحة"],
+    },
+    "leave": {
+        "title": "الأجازة السنوية",
+        "article": "124",
+        "quote": "يستحق العامل أجازة سنوية بأجر، لا يدخل في حسابها أيام عطلات الأعياد والمناسبات الرسمية والراحة الأسبوعية، وذلك على الوجه الآتي: خمسة عشر يوماً في السنة الأولى، واحد وعشرون يوماً اعتباراً من السنة الثانية، ثلاثون يوماً لمن أمضى عشر سنوات كاملة.",
+        "words": ["اجازة سنوية", "إجازة سنوية", "رصيد الاجازات", "أجازاتي"],
+    },
+    "penalties": {
+        "title": "الجزاءات والخصومات",
+        "article": "139",
+        "quote": "الجزاءات التأديبية التي يجوز توقيعها على العامل وفقاً للوائح تنظيم العمل والجزاءات في المنشأة هي: الإنذار الكتابي، الخصم من الأجر الأساسي، تأجيل موعد استحقاق العلاوة السنوية لمدة لا تجاوز ثلاثة أشهر، الحرمان من جزء من العلاوة السنوية بما لا يجاوز نصفها، تأجيل الترقية لمدة لا تزيد على سنة، خفض الأجر الأساسي بمقدار علاوة على الأكثر، الخفض إلى وظيفة في الدرجة الأدنى مباشرة دون تخفيض الأجر، الفصل من الخدمة وفقاً لأحكام هذا القانون.",
+        "words": ["جزاء", "جزاءات", "خصم", "عقاب", "فصل"],
+    },
+    "penalty_rules": {
+        "title": "قواعد توقيع الجزاء",
+        "article": "140 و141",
+        "quote": "لا يجوز لصاحب العمل توقيع أكثر من جزاء عن المخالفة الواحدة، كما لا يجوز له الجمع بين اقتطاع جزء من أجر العامل وبين أي جزاء مالي إذا زاد ما يجب اقتطاعه على أجر خمسة أيام في الشهر الواحد. ولا يجوز توقيع جزاء على العامل إلا بعد إبلاغه كتابة بما نسب إليه وسماع أقواله وتحقيق دفاعه.",
+        "words": ["اكتر من جزاء", "أكثر من جزاء", "خصم كبير", "تحقيق", "ابلاغ"],
+    },
+}
+
+DISCLAIMER = "دي معلومة من نص القانون مش استشارة قانونية."
+
+
+def law_answer(key):
+    item = LAW[key]
+    return (
+        f"⚖️ {item['title']}\n"
+        f"المادة ({item['article']}) — {LAW_NAME}\n\n"
+        f"«{item['quote']}»\n\n"
+        f"المصدر (افتحه وتأكد):\n{LAW_URL}\n\n"
+        f"{DISCLAIMER}"
+    )
+
+
+def law_keyboard():
+    rows, row = [], []
+    for key, item in LAW.items():
+        row.append(InlineKeyboardButton(item["title"], callback_data=f"law:{key}"))
+        if len(row) == 2:
+            rows.append(row); row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def law_match(text):
+    n = core.norm(text)
+    best, score = None, 0
+    for key, item in LAW.items():
+        s = sum(1 for w in item["words"] if core.norm(w) in n)
+        if s > score:
+            best, score = key, s
+    return best
+
+
 async def handle_setting_phrase(update: Update, uid: int, text: str) -> bool:
     """«المرتب 8000» / «خصم اليوم 200» — يظبط الإعداد ويأكد القيمة."""
     key, value = core.parse_setting_command(text)
@@ -530,6 +608,16 @@ async def cmd_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text("اختار اليوم:", reply_markup=day_keyboard(core.today_cairo()))
 
 
+async def cmd_law(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    await update.effective_message.reply_text(
+        "قانون العمل — اختار البند:",
+        reply_markup=law_keyboard(),
+    )
+
+
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
@@ -563,6 +651,16 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if text in (BTN_SETTINGS, "الإعدادات"):
         await cmd_settings(update, context)
+        return
+    if text.startswith("⚖️") or "قانون" in text:
+        key = law_match(text)
+        if key and len(core.norm(text)) > 12:
+            await update.effective_message.reply_text(law_answer(key), reply_markup=menu())
+        else:
+            await update.effective_message.reply_text(
+                "تحت أي بند؟ كل إجابة بتيجي برقم المادة ولينك تتأكد منه.",
+                reply_markup=law_keyboard(),
+            )
         return
 
     if await handle_pending(update, uid, text):
@@ -601,6 +699,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             f"تمام، شغال على {core.fmt_day(d)}\nدوس على نوع الحركة، أو اكتب عادي.",
             reply_markup=quick_keyboard(day),
         )
+        return
+
+    if data.startswith("law:"):
+        key = data.split(":", 1)[1]
+        if key in LAW:
+            await query.message.reply_text(law_answer(key))
         return
 
     if data.startswith("q:"):
@@ -771,6 +875,7 @@ def main() -> None:
     app.add_handler(CommandHandler("summary", cmd_summary))
     app.add_handler(CommandHandler("settings", cmd_settings))
     app.add_handler(CommandHandler("pick", cmd_pick))
+    app.add_handler(CommandHandler("law", cmd_law))
     app.add_handler(CallbackQueryHandler(on_callback))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
 
