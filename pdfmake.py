@@ -82,6 +82,8 @@ def build_pdf(ledger: dict, year: int, month: int) -> bytes:
         lines.append(f"  البيت: {core.money(totals['exp_home'])} ج")
     if totals["exp_work"]:
         lines.append(f"  الشغل: {core.money(totals['exp_work'])} ج")
+    if totals.get("exp_errand"):
+        lines.append(f"  مأمورية: {core.money(totals['exp_errand'])} ج")
     if totals["exp_other"]:
         lines.append(f"  غير كده: {core.money(totals['exp_other'])} ج")
     lines.append(f"دخل كله: {core.money(totals[core.INCOME] + totals[core.BONUS])} ج")
