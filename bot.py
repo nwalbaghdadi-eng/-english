@@ -724,7 +724,8 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 # ---------------------------------------------------------------------------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"salary bot is alive"
+        store = "store=on" if STORE.remote else "store=off"
+        body = f"salary bot is alive | {store} | days={len(STORE.data.get('days', {}))}".encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
