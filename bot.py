@@ -131,13 +131,34 @@ ASK = {
 }
 
 
-def quick_keyboard(day: str, with_nature_change: bool = False) -> InlineKeyboardMarkup:
+ACTION_OK = "تأكيد"
+ACTION_EDIT = "تعديل"
+ACTION_DEL = "حذف"
+ACTION_BACK = "رجوع للقائمة السابقة"
+ACTION_HOME = "رجوع للقائمة الرئيسية"
+
+
+def action_rows(day: str):
+    """صف الإجراءات بعد أي تسجيل: تأكيد / تعديل / حذف ثم الرجوع بالاتنين."""
+    return [
+        [InlineKeyboardButton(ACTION_OK, callback_data=f"act:ok:{day}"),
+         InlineKeyboardButton(ACTION_EDIT, callback_data=f"act:edit:{day}"),
+         InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")],
+        [InlineKeyboardButton(ACTION_BACK, callback_data=f"act:back:{day}"),
+         InlineKeyboardButton(ACTION_HOME, callback_data=f"act:home:{day}")],
+    ]
+
+
+def quick_keyboard(day: str, with_nature_change: bool = False,
+                   with_actions: bool = False) -> InlineKeyboardMarkup:
     rows = []
     for row in QUICK_ROWS:
         rows.append([InlineKeyboardButton(label, callback_data=f"q:{day}:{t}:{c}")
                      for label, t, c in row])
     if with_nature_change:
         rows.append([InlineKeyboardButton("🔁 تغيير نوع اليوم", callback_data=f"natc:{day}")])
+    if with_actions:
+        rows += action_rows(day)
     return InlineKeyboardMarkup(rows)
 
 def welcome_text(today=None) -> str:
@@ -528,7 +549,8 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         await STORE.save()
         for day_key, items in by_day.items():
             await update.effective_message.reply_text(
-                entries_saved_text(dt.date.fromisoformat(day_key), items)
+                entries_saved_text(dt.date.fromisoformat(day_key), items),
+                reply_markup=quick_keyboard(day_key, with_actions=True),
             )
 
     if unclear:
@@ -571,6 +593,28 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         )
         return True
 
+    if kind == "edit_last":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+        target = next((e for e in entries if e.get("id") == pending.get("entry_id")), None)
+        if target is None:
+            st.pop("pending", None)
+            await STORE.save()
+            await update.effective_message.reply_text("البند لم يعد موجودًا.")
+            return True
+        val = core.find_value(text, target.get("type", core.EXPENSE))[0]
+        if val is None:
+            await update.effective_message.reply_text("اكتب الرقم الجديد بس، مثلاً 45")
+            return True
+        target["value"] = val
+        st.pop("pending", None)
+        await STORE.save()
+        await update.effective_message.reply_text(
+            "تم التعديل: " + core.entry_line(target),
+            reply_markup=quick_keyboard(day, with_actions=True),
+        )
+        return True
+
     if kind == "deduction_amount":
         val = core.find_value(text, core.DEDUCTION)[0]
         if val is None:
@@ -597,7 +641,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(day), [entry]),
-            reply_markup=quick_keyboard(day, with_nature_change=True),
+            reply_markup=quick_keyboard(day, with_nature_change=True, with_actions=True),
         )
         return True
 
@@ -625,7 +669,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         body = "\n".join(core.entry_line(e) for e in entries)
         await update.effective_message.reply_text(
             f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج",
-            reply_markup=quick_keyboard(day, with_nature_change=True),
+            reply_markup=quick_keyboard(day, with_nature_change=True, with_actions=True),
         )
         return True
 
@@ -829,6 +873,50 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         )
         return
 
+    if data.startswith("act:"):
+        parts = data.split(":")
+        what, day = parts[1], parts[2]
+        if what == "ok":
+            await query.message.reply_text("تم التأكيد.", reply_markup=menu())
+            return
+        if what == "home":
+            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
+            return
+        if what == "back":
+            info = STORE.data.get("days", {}).get(day) or {}
+            key = info.get("nature")
+            if key in NATURES and NATURES[key]["subs"]:
+                await query.message.reply_text(f"{NATURES[key]['label']} — ما البنود؟",
+                                               reply_markup=nature_submenu(day, key))
+            else:
+                await query.message.reply_text("ما نوع هذا اليوم؟", reply_markup=nature_keyboard(day))
+            return
+        if what == "del":
+            entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+            if not entries:
+                await query.message.reply_text("لا توجد بنود في هذا اليوم.")
+                return
+            removed = entries.pop()
+            await STORE.save()
+            await query.message.reply_text(
+                "تم الحذف: " + core.entry_line(removed),
+                reply_markup=quick_keyboard(day, with_actions=True))
+            return
+        if what == "edit":
+            entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+            if not entries:
+                await query.message.reply_text("لا توجد بنود في هذا اليوم.")
+                return
+            last = entries[-1]
+            st = state_of(STORE.data, uid)
+            st["pending"] = {"kind": "edit_last", "day": day, "entry_id": last.get("id")}
+            await STORE.save()
+            unit = {"min": "دقيقة", "hour": "ساعة", "day": "يوم"}.get(last.get("unit"), "جنيه")
+            await query.message.reply_text(
+                f"تعديل: {core.entry_line(last)}\nاكتب القيمة الجديدة ({unit}).")
+            return
+        return
+
     if data.startswith("natc:"):
         day = data.split(":", 1)[1]
         await query.message.reply_text("ما نوع هذا اليوم؟", reply_markup=nature_keyboard(day))
@@ -845,7 +933,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم التسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=quick_keyboard(day, with_nature_change=True),
+            reply_markup=quick_keyboard(day, with_nature_change=True, with_actions=True),
         )
         return
 
@@ -897,7 +985,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم التسجيل: {core.nature_label(STORE.data, day)} — {core.fmt_day(d)}{extra}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=quick_keyboard(day, with_nature_change=True),
+            reply_markup=quick_keyboard(day, with_nature_change=True, with_actions=True),
         )
         return
 
@@ -916,7 +1004,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.message.reply_text(
             f"تم تسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
             "اختر نوع الحركة، أو اكتب كما تريد.",
-            reply_markup=quick_keyboard(day, with_nature_change=True),
+            reply_markup=quick_keyboard(day, with_nature_change=True, with_actions=True),
         )
         return
 
