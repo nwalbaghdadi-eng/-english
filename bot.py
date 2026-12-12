@@ -98,18 +98,20 @@ def quick_keyboard(day: str) -> InlineKeyboardMarkup:
                      for label, t, c in row])
     return InlineKeyboardMarkup(rows)
 
-WELCOME = (
-    "أهلاً يا هيما 👋\n"
-    "ده بوت مرتبك: كل يوم تسجل فيه اللي حصل، وأنا أجمعلك الحساب.\n"
-    "\n"
-    "اكتب عادي بالمصري، زي:\n"
-    "• صرفت ٥٠ ع الغدا\n"
-    "• اتأخرت ربع ساعة\n"
-    "• اشتغلت أوفر تايم ساعتين\n"
-    "• امبارح خدت إذن ساعة\n"
-    "\n"
-    "من الأزرار تحت: سجل / اليوم / اختار يوم / ملخص / الإعدادات / قانون العمل"
-)
+def welcome_text(today=None) -> str:
+    d = today or core.today_cairo()
+    return (
+        "أهلاً يا هيما 👋\n"
+        "ده بوت مرتبك: كل يوم تسجل فيه اللي حصل، وأنا أجمعلك الحساب.\n"
+        "\n"
+        "اكتب عادي بالمصري، زي:\n"
+        "• صرفت ٥٠ ع الغدا\n"
+        "• اتأخرت ربع ساعة\n"
+        "• اشتغلت أوفر تايم ساعتين\n"
+        "• امبارح خدت إذن ساعة\n"
+        "\n"
+        f"الأزرار اللي تحت: سجل / {core.day_name(d)} {d.day} / اختار يوم / ملخص / الإعدادات / قانون العمل"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -574,7 +576,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     state_of(STORE.data, uid)
     await STORE.save()
-    await update.effective_message.reply_text(WELCOME, reply_markup=menu())
+    await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -627,7 +629,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text(WELCOME, reply_markup=menu())
+    await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
