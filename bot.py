@@ -1212,6 +1212,10 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if await handle_correction(update, uid, text):
         return
+    if is_errand_total_question(text):
+        day_key = selected_day(STORE.data, uid).isoformat()
+        await update.effective_message.reply_text(errand_total_answer(STORE.data, day_key))
+        return
     q = parse_question(text, core.today_cairo())
     if q:
         await update.effective_message.reply_text(
@@ -1695,6 +1699,62 @@ if __name__ == "__main__":
 # أسئلة المجاميع (محلية هنا عشان متبقاش محتاجة تحديث core)
 # --------------------------------------------------------------------------
 _Q_WORDS = ["كام", "مجموع", "الحساب", "اجمالي", "قد ايه", "فاضل", "باقي", "توتال"]
+
+
+_ERRAND_TOTAL_WORDS = ("مجموع", "حساب", "صرفت", "تكلفه", "تكلفة", "اجمالي", "إجمالي")
+
+
+def is_errand_total_question(text: str) -> bool:
+    """«مجموع المأمورية» / «حساب المأمورية كام» — سؤال عن حساب المأمورية نفسها."""
+    raw = (text or "").strip()
+    n = core.norm(raw)
+    if any(ch.isdigit() for ch in raw):
+        return False
+    if "ماموريه" not in n and "مأمورية" not in raw:
+        return False
+    return any(core.norm(w) in n for w in _ERRAND_TOTAL_WORDS)
+
+
+def errand_total_answer(ledger, day: str) -> str:
+    """حساب المأمورية لوحدها: مصروفها، بونصها، إكراميتها، بونص وجبتها، عهدتها، والصافي."""
+    info = ledger.get("days", {}).get(day) or {}
+    entries = info.get("entries") or []
+    name = (info.get("errand_name") or "").strip()
+    buckets = {"expense": 0.0, "bonus": 0.0, "gratuity": 0.0, "meal": 0.0, "custody": 0.0}
+    for e in entries:
+        src = e.get("src") or ""
+        note = (e.get("note") or "").strip()
+        typ = e.get("type")
+        val = float(e.get("value") or 0)
+        if src == "errand.errand_cost" or (typ == core.EXPENSE and e.get("cat") == "errand"):
+            buckets["expense"] += val
+        elif src == "errand.bonus" or typ == core.BONUS:
+            buckets["bonus"] += val
+        elif src == "errand.gratuity" or (typ == core.INCOME and "اكراميه" in core.norm(note)):
+            buckets["gratuity"] += val
+        elif src == "errand.meal_bonus" or (typ == core.INCOME and "وجبه" in core.norm(note)):
+            buckets["meal"] += val
+        elif src == "errand.custody" or typ == core.CUSTODY:
+            buckets["custody"] += val
+    if not name and not any(buckets.values()):
+        return ("مفيش مأمورية متسجلة على اليوم ده.\n"
+                "اكتب اسم المأمورية الأول من زرار مأمورية، وأنا أحسبلك حسابها.")
+    d = dt.date.fromisoformat(day)
+    head = f"🧾 حساب المأمورية: {name}" if name else "🧾 حساب المأمورية"
+    lines = [head + f" — {core.fmt_day(d)}", ""]
+    lines.append(f"مصروف المأمورية: {core.money(buckets['expense'])} ج")
+    lines.append(f"بونص: {core.money(buckets['bonus'])} ج")
+    lines.append(f"إكرامية: {core.money(buckets['gratuity'])} ج")
+    lines.append(f"بونص الوجبة: {core.money(buckets['meal'])} ج")
+    if buckets["custody"]:
+        lines.append(f"عهدة: {core.money(buckets['custody'])} ج (مش مصروف ولا دخل)")
+    inn = buckets["bonus"] + buckets["gratuity"] + buckets["meal"]
+    lines.append("")
+    lines.append(f"اللي دخل: {core.money(inn)} ج")
+    lines.append(f"اللي خرج: {core.money(buckets['expense'])} ج")
+    net = inn - buckets["expense"]
+    lines.append(f"الصافي: {'زيادة' if net >= 0 else 'ناقص'} {core.money(abs(net))} ج")
+    return "\n".join(lines)
 
 
 def parse_question(text, today):
