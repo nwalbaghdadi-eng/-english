@@ -173,7 +173,6 @@ def action_rows(day: str):
          InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")],
         [InlineKeyboardButton(ACTION_BACK, callback_data=f"act:back:{day}"),
          InlineKeyboardButton(ACTION_HOME, callback_data=f"act:home:{day}")],
-        [InlineKeyboardButton(ACTION_TYPE, callback_data=f"natc:{day}")],
     ]
 
 
@@ -927,14 +926,26 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if data.startswith("act:"):
         parts = data.split(":")
         what, day = parts[1], parts[2]
+        if what in ("home", "back"):
+            st = state_of(STORE.data, uid)
+            if st.pop("pending", None) is not None:
+                await STORE.save()
+            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
+            return
         if what == "ok":
-            await query.message.reply_text("تم التأكيد.", reply_markup=menu())
-            return
-        if what == "home":
-            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
-            return
-        if what == "back":
-            await query.message.reply_text("القائمة الرئيسية.", reply_markup=menu())
+            st = state_of(STORE.data, uid)
+            if st.pop("pending", None) is not None:
+                await STORE.save()
+            entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+            spend = core.day_totals(STORE.data, day)[core.EXPENSE]
+            label = core.fmt_day(dt.date.fromisoformat(day))
+            if entries:
+                line = core.entry_line(entries[-1]).lstrip("• ").strip()
+                text = (f"✅ اتحفظ: {line} — {label}\n"
+                        f"خرج اليوم: {core.money(spend)} ج")
+            else:
+                text = f"لا يوجد بند محفوظ في {label}."
+            await query.message.reply_text(text, reply_markup=menu())
             return
         if what == "del":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
