@@ -88,12 +88,16 @@ NATURES = {
              "note": "إكرامية"},
             {"label": "بونص الوجبة", "code": "meal_bonus", "action": "amount", "type": core.INCOME,
              "note": "بونص الوجبة"},
+            {"label": "عهدة", "code": "custody", "action": "amount", "type": core.CUSTODY,
+             "note": "عهدة"},
         ]},
-        {"label": "تأخير",      "code": "lateness",   "action": "entry", "type": core.LATENESS},
+        {"label": "تأخير",      "code": "lateness",   "action": "arrival"},
         {"label": "إذن",        "code": "permission", "action": "entry", "type": core.PERMISSION},
         {"label": "وقت إضافي",  "code": "overtime",   "action": "entry", "type": core.OVERTIME},
         {"label": "جزاء",       "code": "deduction",  "action": "entry", "type": core.DEDUCTION,
          "need_reason": True},
+        {"label": "سلفة",       "code": "advance",    "action": "amount", "type": core.ADVANCE,
+         "note": "سلفة"},
     ]},
     "leave":  {"label": "إجازة",    "subs": []},
     "absent": {"label": "غياب",     "subs": []},
@@ -470,8 +474,11 @@ def summary_keyboard() -> InlineKeyboardMarkup:
 
 def settings_keyboard(ledger) -> InlineKeyboardMarkup:
     s = ledger.get("settings", {})
-    rows = [[InlineKeyboardButton(f"⏰ بداية الأوفر تايم: {s.get('overtime_start', '17:30')}",
-                                  callback_data="st:set:overtime_start")]]
+    rows = [[InlineKeyboardButton(
+        f"🕘 بداية العمل: {s.get('shift_start') or 'مش متحددة'}",
+        callback_data="st:set:shift_start")]]
+    rows.append([InlineKeyboardButton(f"⏰ بداية الأوفر تايم: {s.get('overtime_start', '17:30')}",
+                                      callback_data="st:set:overtime_start")])
     for key, label in core.MONEY_SETTINGS:
         val = s.get(key)
         shown = "مش متحدد" if val in (None, "") else f"{core.money(val)}"
@@ -608,6 +615,13 @@ async def handle_setting_phrase(update: Update, uid: int, text: str) -> bool:
     labels = dict(core.MONEY_SETTINGS)
     STORE.data["settings"][key] = value
     await STORE.save()
+    if key == "shift_start":
+        hm = core.parse_hm(raw)
+        if not hm:
+            return False, ""
+        s[key] = hm
+        return True, f"بداية العمل {hm}"
+
     if key == "overtime_start":
         shown = f"بداية الأوفر تايم: {value}"
     elif key == "grace_minutes":
@@ -784,6 +798,45 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(day), [entry]),
+            reply_markup=saved_markup(day, uid),
+        )
+        return True
+
+    if kind == "arrival":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        hm = core.parse_hm(text)
+        if not hm:
+            await update.effective_message.reply_text(
+                "مش لاقي وقت. اكتب الساعة والدقيقة، مثال 9:45")
+            return True
+        info = core.get_day(STORE.data, day)
+        info["arrival"] = hm
+        shift = (STORE.data.get("settings", {}) or {}).get("shift_start") or ""
+        st.pop("pending", None)
+        if shift:
+            late = max(0, core.minutes_between(shift, hm))
+            entry = {
+                "id": "e-" + os.urandom(4).hex(),
+                "type": core.LATENESS,
+                "cat": None,
+                "value": late,
+                "unit": "min",
+                "note": f"الوصول {hm}",
+                "at": dt.datetime.now().isoformat(timespec="seconds"),
+            }
+            core.add_entries(STORE.data, day, [entry])
+            await STORE.save()
+            await update.effective_message.reply_text(
+                f"✅ الوصول: {hm} — بداية العمل: {shift}\n"
+                f"التأخير: {late} دقيقة",
+                reply_markup=saved_markup(day, uid),
+            )
+            return True
+        await STORE.save()
+        await update.effective_message.reply_text(
+            f"✅ سجلت وصولك: {hm}\n"
+            "بداية العمل غير محددة، فالتأخير غير معروف — حددها من الإعدادات "
+            "وأنا أحسبه من أول يوم مسجل.",
             reply_markup=saved_markup(day, uid),
         )
         return True
@@ -1157,6 +1210,14 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await query.message.reply_text(sub.get("prompt", "اكتب النص."))
             return
         action = sub.get("action")
+        if action == "arrival":
+            st = state_of(STORE.data, uid)
+            core.set_nature(STORE.data, day, key)
+            st["pending"] = {"kind": "arrival", "day": day}
+            await STORE.save()
+            await query.message.reply_text(
+                "معاد الوصول: اكتب الساعة والدقيقة، مثال 9:45")
+            return
         if action == "amount":
             st = state_of(STORE.data, uid)
             st["pending"] = {"kind": "amount", "type": sub["type"], "cat": None,
@@ -1310,7 +1371,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         st["pending"] = {"kind": "setting", "key": key}
         await STORE.save()
         labels = dict(core.MONEY_SETTINGS)
-        if key == "overtime_start":
+        if key == "shift_start":
+            await query.message.reply_text("اكتب معاد بداية العمل، مثلاً 9:30")
+        elif key == "overtime_start":
             await query.message.reply_text("اكتب الساعة اللي بعدها يبدأ الأوفر تايم، مثلاً 18:00")
         else:
             await query.message.reply_text(f"اكتب قيمة {labels.get(key, key)} بالأرقام.")
