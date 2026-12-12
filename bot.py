@@ -1926,6 +1926,18 @@ class HealthHandler(BaseHTTPRequestHandler):
 _DIAG_OUT: list = []
 
 
+def prompt_markup(text, markup, day: str = ""):
+    """أي رسالة بتسأل لازم يكون معاها زرار رجوع. مفيش سؤال من غير مخرج."""
+    t = text or ""
+    if "؟" not in t and "اكتب" not in t and "اختار" not in t:
+        return markup
+    if markup is not None:
+        return markup          # عنده أزرار خلاص (قائمة أو كيبورد تحت)
+    st = state_of(STORE.data, OWNER_ID)
+    d = day or st.get("selected_day") or core.today_cairo().isoformat()
+    return InlineKeyboardMarkup([[InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{d}")]])
+
+
 def diag_add(kind: str, **fields) -> None:
     try:
         ring = STORE.data.get("diag")
@@ -1948,6 +1960,7 @@ def install_diag() -> None:
 
     async def reply(self, text=None, *a, **kw):
         _DIAG_OUT.append((text or "")[:200])
+        kw["reply_markup"] = prompt_markup(text, kw.get("reply_markup"))
         return await orig_reply(self, text, *a, **kw)
 
     _Message.reply_text = reply
@@ -1955,6 +1968,7 @@ def install_diag() -> None:
 
     async def send(self, text=None, *a, **kw):
         _DIAG_OUT.append((text or "")[:200])
+        kw["reply_markup"] = prompt_markup(text, kw.get("reply_markup"))
         return await orig_send(self, text, *a, **kw)
 
     _Chat.send_message = send
