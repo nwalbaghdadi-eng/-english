@@ -279,20 +279,108 @@ def day_delete_question(day: str) -> str:
             "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
 
 
-def entry_delete_question(day: str) -> str:
+def days_with_entries(limit: int = 10) -> list:
+    days = [k for k, v in (STORE.data.get("days") or {}).items()
+            if (v.get("entries") or []) or core.day_errands(v or {})]
+    days.sort(reverse=True)
+    return days[:limit]
+
+
+def months_with_entries() -> list:
+    seen: dict = {}
+    for k, v in (STORE.data.get("days") or {}).items():
+        if (v.get("entries") or []) or core.day_errands(v or {}):
+            seen.setdefault(k[:7], []).append(k)
+    return sorted(seen.items(), reverse=True)
+
+
+def month_label(month: str) -> str:
+    year, mon = (month.split("-") + ["0"])[:2]
+    return f"{int(mon)}/{year}"
+
+
+def entry_by_id(day: str, eid: str):
+    for e in (STORE.data.get("days", {}).get(day) or {}).get("entries") or []:
+        if e.get("id") == eid:
+            return e
+    return None
+
+
+def day_edit_screen(day: str) -> dict:
+    return {"kind": "day_edit", "day": day,
+            "back": {"kind": "days_edit", "back": {"kind": "summary"}}}
+
+
+def entry_edit_screen(day: str, eid: str) -> dict:
+    return {"kind": "entry_edit", "day": day, "entry_id": eid,
+            "back": day_edit_screen(day)}
+
+
+def day_edit_text(day: str) -> str:
+    d = dt.date.fromisoformat(day)
+    entries = (STORE.data.get("days", {}).get(day) or {}).get("entries") or []
+    if not entries:
+        return f"مفيش بنود في يوم {core.fmt_day(d)}."
+    lines = [f"✏️ بنود يوم {core.fmt_day(d)}:", ""]
+    lines += [core.entry_line(e) for e in entries]
+    lines += ["", "اختار البند اللي تحب تعدله أو تمسحه."]
+    return "\n".join(lines)
+
+
+def entry_edit_text(day: str, eid: str) -> str:
+    e = entry_by_id(day, eid)
+    if e is None:
+        return "البند ده مش موجود."
+    return (f"البند: {core.entry_line(e).lstrip('• ').strip()}\n"
+            f"يوم {core.fmt_day(dt.date.fromisoformat(day))}.\n"
+            "تحب تعمل فيه إيه؟")
+
+
+def month_delete_counts(month: str):
+    days = n_entries = n_errands = 0
+    for key, info in (STORE.data.get("days") or {}).items():
+        if not key.startswith(month):
+            continue
+        info = info or {}
+        e_count = len(info.get("entries") or [])
+        r_count = len(core.day_errands(info))
+        if e_count or r_count:
+            days += 1
+            n_entries += e_count
+            n_errands += r_count
+    return days, n_entries, n_errands
+
+
+def month_delete_question(month: str) -> str:
+    days, n_entries, n_errands = month_delete_counts(month)
+    if not days:
+        return f"مفيش بيانات في شهر {month_label(month)}."
+    parts = [count_words(days, "يوم واحد", "يومين", "أيام", "يوم")]
+    if n_entries:
+        parts.append(items_words(n_entries))
+    if n_errands:
+        parts.append(errands_words(n_errands))
+    return (f"هتحذف كل بيانات شهر {month_label(month)}: " + "، و".join(parts) + ".\n"
+            "الحذف نهائي ومش هينفع أرجّعه. تأكد؟")
+
+
+def entry_delete_question(day: str, eid: str = "") -> str:
     entries = (STORE.data.get("days", {}).get(day) or {}).get("entries") or []
     d = dt.date.fromisoformat(day)
-    if not entries:
+    target = entry_by_id(day, eid) if eid else (entries[-1] if entries else None)
+    if target is None:
         return "مفيش بنود في اليوم ده."
-    line = core.entry_line(entries[-1]).lstrip("• ").strip()
+    line = core.entry_line(target).lstrip("• ").strip()
     return f"هتحذف البند ده: {line}\nمن يوم {core.fmt_day(d)}. تأكد؟"
 
 
-def entry_delete_markup(day: str) -> InlineKeyboardMarkup:
+def entry_delete_markup(day: str, eid: str = "") -> InlineKeyboardMarkup:
+    tail = f":{eid}" if eid else ""
+    back = f"dae:{day}:{eid}" if eid else f"act:delc:{day}"
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("لأ بلاش", callback_data=f"act:delc:{day}")],
-        [InlineKeyboardButton("أيوه احذف", callback_data=f"act:dely:{day}")],
-        [InlineKeyboardButton("↩️ رجوع", callback_data=f"act:delc:{day}")],
+        [InlineKeyboardButton("لأ بلاش", callback_data=f"act:delc:{day}{tail}")],
+        [InlineKeyboardButton("أيوه احذف", callback_data=f"act:dely:{day}{tail}")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=back)],
     ])
 
 
@@ -398,7 +486,42 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
     if kind == "day_delete":
         return day_delete_markup(day)
     if kind == "entry_delete":
-        return entry_delete_markup(day)
+        return entry_delete_markup(day, (screen or {}).get("entry_id") or "")
+    if kind == "summary":
+        return summary_keyboard()
+    if kind == "days_edit":
+        rows = [[InlineKeyboardButton(
+            f"{core.fmt_day(dt.date.fromisoformat(d))} — "
+            f"{len((STORE.data.get('days', {}).get(d) or {}).get('entries') or [])} بند",
+            callback_data=f"dae:{d}")] for d in days_with_entries()]
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:back")])
+        return InlineKeyboardMarkup(rows)
+    if kind == "day_edit":
+        d = screen.get("day") or day
+        entries = (STORE.data.get("days", {}).get(d) or {}).get("entries") or []
+        rows = [[InlineKeyboardButton(core.entry_line(e).lstrip("• ").strip(),
+                                      callback_data=f"dae:{d}:{e.get('id')}")] for e in entries]
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:edit")])
+        return InlineKeyboardMarkup(rows)
+    if kind == "entry_edit":
+        d, eid = screen.get("day") or day, screen.get("entry_id") or ""
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("✏️ تعديل القيمة", callback_data=f"dee:{d}:{eid}")],
+            [InlineKeyboardButton("🗑 حذف البند", callback_data=f"ded:{d}:{eid}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"dae:{d}")],
+        ])
+    if kind == "months_delete":
+        rows = [[InlineKeyboardButton(f"{month_label(m)} — {len(ds)} يوم", callback_data=f"mnd:{m}")]
+                for m, ds in months_with_entries()]
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data="sm:back")])
+        return InlineKeyboardMarkup(rows)
+    if kind == "month_delete":
+        m = screen.get("month") or ""
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("لأ بلاش", callback_data=f"mndc:{m}")],
+            [InlineKeyboardButton("أيوه احذف", callback_data=f"mndx:{m}")],
+            [InlineKeyboardButton("↩️ رجوع", callback_data=f"mndc:{m}")],
+        ])
     if kind == "nature":
         if (screen.get("path") or []) == ["errand"]:
             return errand_markup(day)
@@ -418,7 +541,19 @@ def screen_text(screen) -> str:
     if kind == "day_delete":
         return day_delete_question(day)
     if kind == "entry_delete":
-        return entry_delete_question(day)
+        return entry_delete_question(day, (screen or {}).get("entry_id") or "")
+    if kind == "summary":
+        return "أي ملخص تريد؟"
+    if kind == "days_edit":
+        return "اختر اليوم اللي تحب تعدّل فيه:"
+    if kind == "day_edit":
+        return day_edit_text(screen.get("day") or day)
+    if kind == "entry_edit":
+        return entry_edit_text(screen.get("day") or day, screen.get("entry_id") or "")
+    if kind == "months_delete":
+        return "اختر الشهر اللي تحب تحذف بياناته:"
+    if kind == "month_delete":
+        return month_delete_question(screen.get("month") or "")
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
     if kind == "nature":
@@ -499,6 +634,9 @@ async def go_back(msg, uid: int, day: str = None) -> None:
         await render_screen(msg, uid, screen, append=False)
         return
     cur = st.get("current") or {}
+    if cur.get("back"):
+        await render_screen(msg, uid, cur["back"], append=False)
+        return
     if cur.get("kind") == "entry_delete":
         await render_screen(msg, uid, day_screen(cur.get("day") or day), append=False)
         return
@@ -739,6 +877,8 @@ def summary_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("الشهر", callback_data="sm:month"),
          InlineKeyboardButton("حساب المرتب", callback_data="sm:pay")],
         [InlineKeyboardButton("📄 PDF للشهر", callback_data="sm:pdf")],
+        [InlineKeyboardButton("✏️ تعديل يوم", callback_data="sm:edit")],
+        [InlineKeyboardButton("🗑 حذف بيانات الشهر", callback_data="sm:mdel")],
     ])
 
 
@@ -1128,9 +1268,16 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             await update.effective_message.reply_text("اكتب الرقم الجديد بس، مثلاً 45")
             return True
         target["value"] = val
+        then = pending.get("then") or ""
         st.pop("pending", None)
         st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
+        if then == "day_edit":
+            await render_screen(
+                update.effective_message, uid, day_edit_screen(day),
+                text="✅ اتعدل: " + core.entry_line(target).lstrip("• ").strip()
+                     + "\n\n" + day_edit_text(day))
+            return True
         await update.effective_message.reply_text(
             "تم التعديل: " + core.entry_line(target),
             reply_markup=saved_markup(day, uid),
@@ -1379,7 +1526,7 @@ async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text("أي ملخص تريد؟", reply_markup=summary_keyboard())
+    await render_screen(update.effective_message, update.effective_user.id, {"kind": "summary"})
 
 
 async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1652,22 +1799,42 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             await render_screen(query.message, uid, {"kind": "entry_delete", "day": day})
             return
         if what == "delc":
-            await render_screen(query.message, uid, day_screen(day), append=False,
-                                text="تمام، ممسحتش حاجة.")
+            eid = parts[3] if len(parts) > 3 else ""
+            if eid:
+                await render_screen(
+                    query.message, uid, entry_edit_screen(day, eid), append=False,
+                    text="تمام، ممسحتش حاجة.\n\n" + entry_edit_text(day, eid))
+            else:
+                await render_screen(query.message, uid, day_screen(day), append=False,
+                                    text="تمام، ممسحتش حاجة.")
             return
         if what == "dely":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
-            if not entries:
-                await query.message.reply_text("لا توجد بنود في هذا اليوم.")
-                return
-            removed = entries.pop()
+            eid = parts[3] if len(parts) > 3 else ""
+            if eid:
+                target = entry_by_id(day, eid)
+                if target is None:
+                    await query.message.reply_text("البند ده مش موجود.")
+                    return
+                entries.remove(target)
+                removed = target
+            else:
+                if not entries:
+                    await query.message.reply_text("لا توجد بنود في هذا اليوم.")
+                    return
+                removed = entries.pop()
             st2 = state_of(STORE.data, uid)
             st2.pop("pending", None)
-            set_screen(uid, day_screen(day))
             await STORE.save()
-            await query.message.reply_text(
-                "✅ اتحذف: " + core.entry_line(removed).lstrip("• ").strip(),
-                reply_markup=screen_markup(day_screen(day)))
+            line = core.entry_line(removed).lstrip("• ").strip()
+            if eid:
+                await render_screen(query.message, uid, day_edit_screen(day),
+                                    text=f"✅ اتحذف: {line}\n\n" + day_edit_text(day))
+            else:
+                set_screen(uid, day_screen(day))
+                await query.message.reply_text(
+                    f"✅ اتحذف: {line}",
+                    reply_markup=screen_markup(day_screen(day)))
             return
         if what == "edit":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
@@ -1704,6 +1871,90 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             "اختر نوع الحركة، أو اكتب كما تريد.",
             reply_markup=saved_markup(day, uid),
         )
+        return
+
+    if data.startswith("dae:"):
+        parts = data.split(":")
+        day = parts[1]
+        if len(parts) > 2 and parts[2]:
+            if entry_by_id(day, parts[2]) is None:
+                await query.message.reply_text("البند ده مش موجود.",
+                                               reply_markup=screen_markup(day_edit_screen(day)))
+                return
+            await render_screen(query.message, uid, entry_edit_screen(day, parts[2]))
+            return
+        await render_screen(query.message, uid, day_edit_screen(day))
+        return
+
+    if data.startswith("dee:"):
+        parts = data.split(":")
+        day, eid = parts[1], parts[2]
+        target = entry_by_id(day, eid)
+        if target is None:
+            await query.message.reply_text("البند ده مش موجود.",
+                                           reply_markup=screen_markup(day_edit_screen(day)))
+            return
+        st = state_of(STORE.data, uid)
+        st["pending"] = {"kind": "edit_last", "day": day, "entry_id": eid, "then": "day_edit"}
+        await STORE.save()
+        unit = {"min": "دقيقة", "hour": "ساعة", "day": "يوم"}.get(target.get("unit"), "جنيه")
+        await query.message.reply_text(
+            f"تعديل: {core.entry_line(target).lstrip('• ').strip()}\n"
+            f"اكتب القيمة الجديدة ({unit}).",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "↩️ رجوع", callback_data=f"dae:{day}:{eid}")]]))
+        return
+
+    if data.startswith("ded:"):
+        parts = data.split(":")
+        day, eid = parts[1], parts[2]
+        if entry_by_id(day, eid) is None:
+            await query.message.reply_text("البند ده مش موجود.",
+                                           reply_markup=screen_markup(day_edit_screen(day)))
+            return
+        await render_screen(query.message, uid,
+                            {"kind": "entry_delete", "day": day, "entry_id": eid,
+                             "back": entry_edit_screen(day, eid)})
+        return
+
+    if data.startswith("mnd:"):
+        month = data.split(":", 1)[1]
+        if not any(month_delete_counts(month)):
+            await query.message.reply_text(
+                month_delete_question(month),
+                reply_markup=screen_markup({"kind": "months_delete",
+                                            "back": {"kind": "summary"}}))
+            return
+        await render_screen(query.message, uid,
+                            {"kind": "month_delete", "month": month,
+                             "back": {"kind": "months_delete", "back": {"kind": "summary"}}})
+        return
+
+    if data.startswith("mndc:"):
+        await render_screen(
+            query.message, uid, {"kind": "months_delete", "back": {"kind": "summary"}},
+            append=False,
+            text="تمام، ممسحتش حاجة.\n\n" + screen_text({"kind": "months_delete"}))
+        return
+
+    if data.startswith("mndx:"):
+        month = data.split(":", 1)[1]
+        days, n_entries, n_errands = month_delete_counts(month)
+        for key in [k for k in (STORE.data.get("days") or {}) if k.startswith(month)]:
+            STORE.data["days"].pop(key, None)
+        st = state_of(STORE.data, uid)
+        st.pop("pending", None)
+        st["last_item"] = {}
+        set_screen(uid, {"kind": "main"})
+        await STORE.save()
+        parts = [count_words(days, "يوم واحد", "يومين", "أيام", "يوم")]
+        if n_entries:
+            parts.append(items_words(n_entries))
+        if n_errands:
+            parts.append(errands_words(n_errands))
+        await query.message.reply_text(
+            f"✅ اتحذفت بيانات شهر {month_label(month)}: " + "، و".join(parts) + ".",
+            reply_markup=main_inline())
         return
 
     if data.startswith("dyd:"):
@@ -2060,6 +2311,17 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if data.startswith("sm:"):
         what = data.split(":", 1)[1]
         today = core.today_cairo()
+        if what == "back":
+            await render_screen(query.message, uid, {"kind": "main"}, append=False)
+            return
+        if what == "edit":
+            await render_screen(query.message, uid,
+                                {"kind": "days_edit", "back": {"kind": "summary"}})
+            return
+        if what == "mdel":
+            await render_screen(query.message, uid,
+                                {"kind": "months_delete", "back": {"kind": "summary"}})
+            return
         if what == "day":
             day = selected_day(STORE.data, uid).isoformat()
             await query.message.reply_text(core.day_summary(STORE.data, day))
