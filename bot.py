@@ -241,7 +241,9 @@ async def ask_errand_name(msg, uid: int, day: str, new: bool = False) -> None:
     st = state_of(STORE.data, uid)
     info = STORE.data.get("days", {}).get(day) or {}
     errands = core.day_errands(info)
-    set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
+    cur = st.get("current") or {}
+    if (cur.get("kind") != "nature" or cur.get("day") != day):
+        set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
     st["pending"] = {"kind": "errand_name", "day": day}
     mark_inner(uid)
     await STORE.save()
@@ -1291,6 +1293,8 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not owner_only(update):
         await deny(update)
         return
+    set_screen(update.effective_user.id, {"kind": "main"})
+    await STORE.save()
     await update.effective_message.reply_text(
         "الإعدادات — اختر ما تريد تغييره:", reply_markup=settings_keyboard(STORE.data)
     )
@@ -1539,12 +1543,13 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             info.pop("errand_name", None)
             info["current_errand"] = ""
             st["last_item"] = {}
-            st["pending"] = {"kind": "errand_name", "day": day}
+            st.pop("pending", None)
             set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
-            mark_inner(uid)
             await STORE.save()
             await query.message.reply_text(
-                f"✅ اتحذف: اسم المأمورية — {old}\nما اسم المأمورية أو مكانها؟")
+                f"✅ اتحذف: اسم المأمورية — {old}\n"
+                "تسجل مأمورية جديدة من زرار «مأمورية».",
+                reply_markup=InlineKeyboardMarkup(nature_submenu(day, "work", []).inline_keyboard))
             return
         if what == "del":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
