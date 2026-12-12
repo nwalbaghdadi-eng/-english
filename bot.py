@@ -57,14 +57,14 @@ OWNER_ID = int(os.getenv("OWNER_ID", "103877839"))
 LOCAL_COPY = "/tmp/salary_ledger.json"
 
 BTN_LOG = "📝 سجل"
-BTN_TODAY = "📅 النهارده"
+BTN_TODAY = "📅 اليوم"
 BTN_PICK = "🗓 اختار يوم"
 BTN_SUMMARY = "📊 ملخص"
 BTN_SETTINGS = "⚙️ الإعدادات"
 BTN_LAW = "⚖️ قانون العمل"
 
 def menu(today=None) -> ReplyKeyboardMarkup:
-    """زراير تحت، وزر النهارده بيبقى اسم اليوم وتاريخه."""
+    """زراير تحت، وزر اليوم بيبقى اسم اليوم وتاريخه."""
     d = today or core.today_cairo()
     today_btn = f"📅 {core.day_name(d)} {d.day}"
     return ReplyKeyboardMarkup(
@@ -108,7 +108,7 @@ WELCOME = (
     "• اشتغلت أوفر تايم ساعتين\n"
     "• امبارح خدت إذن ساعة\n"
     "\n"
-    "من الأزرار تحت: سجل / النهارده / اختار يوم / ملخص / الإعدادات"
+    "من الأزرار تحت: سجل / اليوم / اختار يوم / ملخص / الإعدادات / قانون العمل"
 )
 
 
@@ -645,7 +645,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=menu()
         )
         return
-    if text.startswith("📅") or text in (BTN_TODAY, "النهارده"):
+    if text.startswith("📅") or text == BTN_TODAY:
         await cmd_today(update, context)
         return
     if text in (BTN_PICK, "اختار يوم"):
@@ -858,7 +858,7 @@ def start_health_server() -> None:
 async def post_init(app: Application) -> None:
     await app.bot.set_my_commands([
         BotCommand("start", "ابدأ"),
-        BotCommand("today", "النهارده"),
+        BotCommand("today", "اليوم"),
         BotCommand("summary", "ملخص"),
         BotCommand("settings", "الإعدادات"),
         BotCommand("help", "مساعدة"),
