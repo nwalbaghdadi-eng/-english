@@ -751,8 +751,14 @@ def reset_nav(uid: int) -> None:
 
 
 def push_screen(uid: int, screen) -> None:
-    """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة."""
+    """كل شاشة بتتسجل وقت رسمها بالظبط — مفيش استثناء ولا حالة خاصة.
+
+    سؤال نوع اليوم بيتعرض، وبعدها بيحل مكانه في المسار القائمة الرئيسية:
+    هو خطوة مش محطة، ومينفعش يظهر تاني من أي «رجوع».
+    """
     hist = hist_of(uid)
+    if hist and (hist[-1] or {}).get("kind") == "day_types":
+        hist[-1] = {"kind": "main"}
     if (screen or {}).get("kind") == "main":
         hist[:] = [{"kind": "main"}]
         return
