@@ -705,8 +705,10 @@ def entry_line(e) -> str:
     if typ == EXPENSE:
         cat = CATS.get(e.get("cat") or "other", CATS["other"])
         if (e.get("cat") or "") == "work":
-            if note and norm(note) not in ("مواصلات", ""):
-                return f"• مواصلات اليوم — {note} {money(v)} ج"
+            # «مواصلات» نفسها مبتتكررش في السطر: الباقي هو وصف التوصيلة
+            label_note = re.sub(r"^\s*مواصلات\s*", "", note or "").strip()
+            if label_note and norm(label_note) != "مواصلات":
+                return f"• مواصلات اليوم — {label_note} {money(v)} ج"
             return f"• مواصلات اليوم {money(v)} ج"
         return f"• {cat} {money(v)} ج" + (f" — {note}" if note else "")
     if typ in (INCOME, BONUS, DEDUCTION, ADVANCE, CUSTODY):
