@@ -136,16 +136,15 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     node, _ = find_button(key, path)
     node = node or NATURES.get(key) or {}
     rows = []
-    if not path:
-        rows.append([InlineKeyboardButton(node.get("label", key), callback_data=f"natd:{day}:{key}")])
-    else:
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"natb:{day}:{key}:" + ".".join(path[:-1]))])
+    if path:
+        rows.append([InlineKeyboardButton("↩️ رجوع",
+                                          callback_data=f"natb:{day}:{key}:" + ".".join(path[:-1]))])
     for sub in (node.get("subs") or []):
         code_path = ".".join(path + [sub["code"]])
         rows.append([InlineKeyboardButton(sub["label"],
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
-        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"natc:{day}")])
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"act:back:{day}")])
     return InlineKeyboardMarkup(rows)
 
 
