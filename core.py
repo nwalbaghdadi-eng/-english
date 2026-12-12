@@ -21,6 +21,8 @@ PERMISSION = "permission"
 ABSENCE = "absence"
 OVERTIME = "overtime"
 DAYOFF = "dayoff"
+ADVANCE = "advance"
+CUSTODY = "custody"
 
 LABELS = {
     EXPENSE: "صرف",
@@ -32,6 +34,8 @@ LABELS = {
     ABSENCE: "غياب",
     OVERTIME: "عمل إضافي",
     DAYOFF: "عمل يوم إجازة",
+    ADVANCE: "سلفة",
+    CUSTODY: "عهدة",
 }
 
 CATS = {"home": "المنزل", "work": "العمل", "other": "أخرى"}
@@ -47,6 +51,8 @@ UNIT = {
     OVERTIME: "hour",
     ABSENCE: "day",
     DAYOFF: "day",
+    ADVANCE: "money",
+    CUSTODY: "money",
 }
 
 WEEKDAYS_AR = ["الاتنين", "التلات", "الأربع", "الخميس", "الجمعة", "السبت", "الحد"]
@@ -592,7 +598,7 @@ def entry_line(e) -> str:
     if typ == EXPENSE:
         cat = CATS.get(e.get("cat") or "other", CATS["other"])
         return f"• {cat} {money(v)} ج" + (f" — {note}" if note else "")
-    if typ in (INCOME, BONUS, DEDUCTION):
+    if typ in (INCOME, BONUS, DEDUCTION, ADVANCE, CUSTODY):
         return f"• {LABELS[typ]} {money(v)} ج" + (f" — {note}" if note else "")
     if typ in (LATENESS, PERMISSION):
         return f"• {LABELS[typ]} {dur(v)}" + (f" — {note}" if note else "")
@@ -636,11 +642,16 @@ def day_summary(ledger, day: str) -> str:
         lines += [entry_line(e) for e in exp]
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
         lines.append("")
-    others = [e for e in entries if e["type"] != EXPENSE]
+    others = [e for e in entries
+              if e["type"] != EXPENSE and e["type"] not in (ADVANCE, CUSTODY)]
     if others:
         lines.append("حاجات تانية:")
         lines += [entry_line(e) for e in others]
         lines.append("")
+    if t[ADVANCE]:
+        lines.append(f"سلفة: {money(t[ADVANCE])} ج (مش مصروف ولا دخل)")
+    if t[CUSTODY]:
+        lines.append(f"عهدة: {money(t[CUSTODY])} ج (مش مصروف ولا دخل)")
     inn = t[INCOME] + t[BONUS]
     if inn:
         lines.append(f"دخل كله: {money(inn)} ج")
@@ -692,6 +703,10 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
         lines.append(f"أوفر تايم: {hours(t[OVERTIME])}")
     if t[DAYOFF]:
         lines.append(f"شغل أجازات: {money(t[DAYOFF])} يوم")
+    if t[ADVANCE]:
+        lines.append(f"سلف: {money(t[ADVANCE])} ج (مش مصروف ولا دخل)")
+    if t[CUSTODY]:
+        lines.append(f"عهد: {money(t[CUSTODY])} ج (مش مصروف ولا دخل)")
     lines.append("")
     diff = (t[INCOME] + t[BONUS]) - t[EXPENSE]
     lines.append(f"دخل كله: {money(t[INCOME] + t[BONUS])} ج")
