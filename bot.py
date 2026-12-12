@@ -53,7 +53,7 @@ import pdfmake
 logging.basicConfig(format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", level=logging.INFO)
 log = logging.getLogger("salary")
 
-OWNER_ID = int(os.getenv("OWNER_ID", "103877839"))
+OWNER_ID = int(os.getenv("OWNER_ID", "8211631693"))
 LOCAL_COPY = "/tmp/salary_ledger.json"
 
 BTN_LOG = "📝 سجل"
@@ -223,21 +223,23 @@ def selected_day(ledger, uid: int) -> dt.date:
 
 
 def owner_only(update: Update) -> bool:
-    """مين مسموح له. أول واحد بيكلم البوت بيتثبت، وبعد كده مفيش حد تاني."""
+    """مين مسموح له: رقم هيما بس. مفيش أي حد بيتقبل تلقائي."""
     user = update.effective_user
     if not user:
         return False
     uid = user.id
-    log.info("update from id=%s username=%s name=%s", uid, user.username, user.full_name)
+    allowed = {OWNER_ID}
     claimed = STORE.data.get("owner_id")
     if claimed:
-        return uid == claimed
-    if uid == OWNER_ID:
-        STORE.data["owner_id"] = uid
+        try:
+            allowed.add(int(claimed))
+        except (TypeError, ValueError):
+            pass
+    if uid in allowed:
+        log.info("update from owner id=%s", uid)
         return True
-    STORE.data["owner_id"] = uid
-    log.warning("owner claimed by first sender id=%s (configured %s)", uid, OWNER_ID)
-    return True
+    log.warning("rejected update from id=%s name=%s", uid, user.full_name)
+    return False
 
 
 async def deny(update: Update) -> None:
