@@ -77,9 +77,7 @@ def menu(today=None) -> ReplyKeyboardMarkup:
 NATURES = {
     "work":   {"label": "يوم عمل",  "subs": [
         {"label": "مواصلات",    "code": "transport",  "action": "transport"},
-        {"label": "مأمورية", "code": "errand", "action": "menu", "subs": [
-            {"label": "اسم المأمورية", "code": "errand_name", "action": "text",
-             "field": "errand_name", "prompt": "ما اسم المأمورية أو مكانها؟"},
+        {"label": "مأمورية", "code": "errand", "action": "errand", "subs": [
             {"label": "مصروف المأمورية", "code": "errand_cost", "action": "transport",
              "note": "مصروف المأمورية"},
             {"label": "بونص", "code": "bonus", "action": "amount", "type": core.BONUS,
@@ -151,6 +149,40 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+def errand_markup(day: str) -> InlineKeyboardMarkup:
+    """بنود المأمورية بعد ما اسمها يتكتب، وتحتهم رجوع، وتعديل/حذف الاسم."""
+    node, _ = find_button("work", ["errand"])
+    rows = [[InlineKeyboardButton(sub["label"],
+                                  callback_data=f"nats:{day}:work:errand.{sub['code']}")]
+            for sub in (node.get("subs") or [])]
+    rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
+    rows.append([InlineKeyboardButton(ACTION_EDIT, callback_data=f"act:edit:{day}"),
+                 InlineKeyboardButton(ACTION_DEL, callback_data=f"act:del:{day}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def errand_name(day: str) -> str:
+    return (core.get_day(STORE.data, day).get("errand_name") or "").strip()
+
+
+async def open_errand(msg, uid: int, day: str) -> None:
+    """مأمورية: لو الاسم مش مكتوب بنسأله الأول، وبعدها بنعرض بنودها."""
+    st = state_of(STORE.data, uid)
+    name = errand_name(day)
+    if name:
+        set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": ["errand"]})
+        st["last_item"] = {"kind": "errand_name", "day": day}
+        await STORE.save()
+        await msg.reply_text(f"المأمورية: {name}\nاختر البند، أو عدّل الاسم من «تعديل».",
+                             reply_markup=errand_markup(day))
+        return
+    set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
+    st["pending"] = {"kind": "text", "day": day, "field": "errand_name"}
+    mark_inner(uid)
+    await STORE.save()
+    await msg.reply_text("ما اسم المأمورية أو مكانها؟")
+
+
 ASK = {
     "lateness": "كم دقيقة تأخير؟",
     "permission": "كم دقيقة إذن؟",
@@ -199,6 +231,8 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
     if kind == "day_types":
         return nature_keyboard(day)
     if kind == "nature":
+        if (screen.get("path") or []) == ["errand"]:
+            return errand_markup(day)
         return nature_submenu(day, screen.get("key"), screen.get("path") or [])
     if kind == "entry":
         return InlineKeyboardMarkup(action_rows(day))
@@ -778,6 +812,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         }
         core.add_entries(STORE.data, pending["day"], [entry])
         st.pop("pending", None)
+        st["last_item"] = {"kind": "entry", "day": pending["day"]}
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(pending["day"]), [entry]),
@@ -788,13 +823,40 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
     if kind == "text":
         day = pending.get("day") or core.today_cairo().isoformat()
         info = core.get_day(STORE.data, day)
-        info[pending.get("field") or "note"] = (text or "").strip()[:120]
+        field = pending.get("field") or "note"
+        info[field] = (text or "").strip()[:120]
         st.pop("pending", None)
+        if field == "errand_name":
+            set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": ["errand"]})
+            st["last_item"] = {"kind": "errand_name", "day": day}
+            await STORE.save()
+            await update.effective_message.reply_text(
+                f"المأمورية: {info[field]}\nاختر البند، أو عدّل الاسم من «تعديل».",
+                reply_markup=errand_markup(day),
+            )
+            return True
+        st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
         await update.effective_message.reply_text(
             f"تم التسجيل: {core.nature_label(STORE.data, day) or 'المأمورية'}\n"
-            f"{info.get(pending.get('field') or 'note')}",
+            f"{info.get(field)}",
             reply_markup=saved_markup(day, uid),
+        )
+        return True
+
+    if kind == "errand_name_edit":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        info = core.get_day(STORE.data, day)
+        old = pending.get("old") or ""
+        new = (text or "").strip()[:120]
+        info["errand_name"] = new
+        st.pop("pending", None)
+        st["last_item"] = {"kind": "errand_name", "day": day}
+        set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": ["errand"]})
+        await STORE.save()
+        await update.effective_message.reply_text(
+            f"✅ اتعدل: اسم المأمورية — من «{old}» لـ «{new}»",
+            reply_markup=errand_markup(day),
         )
         return True
 
@@ -813,6 +875,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             return True
         target["value"] = val
         st.pop("pending", None)
+        st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
         await update.effective_message.reply_text(
             "تم التعديل: " + core.entry_line(target),
@@ -843,6 +906,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         }
         core.add_entries(STORE.data, day, [entry])
         st.pop("pending", None)
+        st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(day), [entry]),
@@ -873,6 +937,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
                 "at": dt.datetime.now().isoformat(timespec="seconds"),
             }
             core.add_entries(STORE.data, day, [entry])
+            st["last_item"] = {"kind": "entry", "day": day}
             await STORE.save()
             await update.effective_message.reply_text(
                 f"✅ الوصول: {hm} — بداية العمل: {shift}\n"
@@ -910,6 +975,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         } for d, v in pairs]
         core.add_entries(STORE.data, day, entries)
         st.pop("pending", None)
+        st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
         total = sum(v for _, v in pairs)
         body = "\n".join(core.entry_line(e) for e in entries)
@@ -1179,6 +1245,24 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                         if kept else f"لا يوجد بند محفوظ في {label}.")
             await query.message.reply_text(text, reply_markup=menu())
             return
+        st = state_of(STORE.data, uid)
+        if what in ("edit", "del") and (st.get("last_item") or {}).get("kind") == "errand_name":
+            old = errand_name(day)
+            if what == "edit":
+                st["pending"] = {"kind": "errand_name_edit", "day": day, "old": old}
+                mark_inner(uid)
+                await STORE.save()
+                await query.message.reply_text(f"تعديل اسم المأمورية: {old}\nاكتب الاسم الجديد.")
+                return
+            core.get_day(STORE.data, day).pop("errand_name", None)
+            st["last_item"] = {}
+            st["pending"] = {"kind": "text", "day": day, "field": "errand_name"}
+            set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": []})
+            mark_inner(uid)
+            await STORE.save()
+            await query.message.reply_text(
+                f"✅ اتحذف: اسم المأمورية — {old}\nاكتب اسم المأمورية من جديد:")
+            return
         if what == "del":
             entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
             if not entries:
@@ -1255,6 +1339,9 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         sub, _ = find_button(key, codes)
         if sub is None:
             return
+        if sub.get("action") == "errand":
+            await open_errand(query.message, uid, day)
+            return
         if sub.get("action") == "menu":
             push_screen(uid, {"kind": "nature", "day": day, "key": key, "path": codes})
             await STORE.save()
@@ -1310,9 +1397,10 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                              "note": sub.get("note") or "مواصلات"}
             mark_inner(uid)
             await STORE.save()
+            label = sub.get("note") or "مواصلات"
             await query.message.reply_text(
-                "مصروف مواصلات يوم العمل.\n"
-                "اكتب المبلغ مرة واحدة، أو اكتب كل توصيلة وتكلفتها."
+                ("مصروف مواصلات يوم العمل.\n" if label == "مواصلات" else f"{label}.\n")
+                + "اكتب المبلغ مرة واحدة، أو اكتب كل توصيلة وتكلفتها."
             )
             return
         core.set_nature(STORE.data, day, key, code)
