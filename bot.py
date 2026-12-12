@@ -491,7 +491,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     state_of(STORE.data, uid)
     await STORE.save()
-    await update.effective_message.reply_text(WELCOME, reply_markup=menu(today))
+    await update.effective_message.reply_text(WELCOME, reply_markup=menu())
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -534,7 +534,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
-    await update.effective_message.reply_text(WELCOME, reply_markup=menu(today))
+    await update.effective_message.reply_text(WELCOME, reply_markup=menu())
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -549,7 +549,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if text in (BTN_LOG, "سجل"):
         d = selected_day(STORE.data, uid)
         await update.effective_message.reply_text(
-            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=menu(today)
+            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=menu()
         )
         return
     if text.startswith("📅") or text in (BTN_TODAY, "النهارده"):
