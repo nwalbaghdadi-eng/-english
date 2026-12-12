@@ -1133,6 +1133,17 @@ LAW = {
         "quote": "الجزاءات التأديبية التي يجوز توقيعها على العامل وفقاً للوائح تنظيم العمل والجزاءات في المنشأة هي: الإنذار الكتابي، الخصم من الأجر الأساسي، تأجيل موعد استحقاق العلاوة السنوية لمدة لا تجاوز ثلاثة أشهر، الحرمان من جزء من العلاوة السنوية بما لا يجاوز نصفها، تأجيل الترقية لمدة لا تزيد على سنة، خفض الأجر الأساسي بمقدار علاوة على الأكثر، الخفض إلى وظيفة في الدرجة الأدنى مباشرة دون تخفيض الأجر، الفصل من الخدمة وفقاً لأحكام هذا القانون.",
         "words": ["جزاء", "جزاءات", "خصم", "عقاب", "فصل"],
     },
+    "minwage": {
+        "title": "الحد الأدنى للأجور",
+        "article": "",
+        "quote": "",
+        "note": ("الحد الأدنى للأجور مش رقم ثابت في قانون العمل نفسه: بيتحدد بقرارات "
+                 "المجلس القومي للأجور، وبيتغير من وقت للتاني. مش هأكد لك رقم من غير "
+                 "ما أراجعه، ومش هخمّن. لو محتاج الرقم النافذ دلوقتي، اطلبه من هيما "
+                 "وهو يجيبه من مصدر رسمي وأنا أضيفه هنا."),
+        "words": ["الحد الادنى", "الحد الأدنى", "حد الادنى", "اقل اجر", "أقل أجر",
+                  "الحد الادنى للاجور", "الحد الأدنى للأجور", "minimum wage"],
+    },
     "penalty_rules": {
         "title": "قواعد توقيع الجزاء",
         "article": "140 و141",
@@ -1149,12 +1160,17 @@ DISCLAIMER = "دي معلومة من نص القانون مش استشارة ق�
 
 def law_answer(key):
     item = LAW[key]
+    head = f"⚖️ {item['title']}\n"
+    head += (f"المادة ({item['article']}) — {LAW_NAME}\n" if item.get("article")
+             else f"{LAW_NAME}\n")
+    body = (f"«{item['quote']}»\n\n" if item.get("quote") else "")
+    extra = (f"{item['note']}\n\n" if item.get("note") else "")
     return (
-        f"⚖️ {item['title']}\n"
-        f"المادة ({item['article']}) — {LAW_NAME}\n"
-        f"{VERSION_LINE}\n\n"
-        f"«{item['quote']}»\n\n"
-        f"{CAVEAT}\n\n"
+        head
+        + f"{VERSION_LINE}\n\n"
+        + body
+        + extra
+        + f"{CAVEAT}\n\n"
         f"المصدر (افتحه وتأكد):\n{LAW_URL}\n\n"
         f"{DISCLAIMER}"
     )
@@ -1169,6 +1185,38 @@ def law_keyboard():
     if row:
         rows.append(row)
     return InlineKeyboardMarkup(rows)
+
+
+_Q_START = ("هل", "ايه", "إيه", "كام", "امتى", "إمتى", "ليه", "ازاي", "إزاي",
+            "ينفع", "ينفعني", "ممكن", "طب", "هو", "هي", "الحد", "عايز اعرف", "عاوز اعرف")
+
+
+def looks_like_question(text: str) -> bool:
+    raw = (text or "").strip()
+    if "؟" in raw or "?" in raw:
+        return True
+    n = core.norm(raw)
+    return any(n.startswith(core.norm(w)) for w in _Q_START)
+
+
+_ENTRY_VERBS = ("صرفت", "دفعت", "اشتريت", "اتأخرت", "اتاخرت", "اتأخر", "خدت",
+                "سلفة", "سلفه", "سلفت", "جزاء", "خصم", "بونص", "اكراميه", "إكرامية",
+                "عهدة", "عهده", "مواصلات", "اوفر تايم", "أوفر تايم", "إذن", "اذن",
+                "غياب", "اجازة", "إجازة", "مأمورية", "ماموريه", "قبضت", "استلمت")
+
+
+def has_entry_verb(text: str) -> bool:
+    n = core.norm(text)
+    return any(core.norm(w) in n for w in _ENTRY_VERBS)
+
+
+def is_law_question(text: str) -> bool:
+    """سؤال عن الشغل/القانون من غير كلمة «قانون» — زي «والحد الأدنى للأجور»."""
+    if not looks_like_question(text):
+        return False
+    if any(ch.isdigit() for ch in (text or "")):
+        return False
+    return bool(law_match(text))
 
 
 def law_match(text):
@@ -1249,6 +1297,16 @@ async def handle_correction(update: Update, uid: int, text: str) -> bool:
 
 
 async def handle_text_entries(update: Update, uid: int, text: str) -> None:
+    # سؤال من غير رقم ومن غير أي كلمة تسجيل: مش سطر في اليوميات
+    if (looks_like_question(text) and not any(ch.isdigit() for ch in text)
+            and not has_entry_verb(text)):
+        await update.effective_message.reply_text(
+            "مش متأكد إني فهمت السؤال ده 🤔\n"
+            "لو سؤال عن قانون العمل: اكتب «قانون العمل» واختار البند.\n"
+            "ولو سؤال عن حسابك: اكتب «كام صرفت النهاردة» أو «ملخص الشهر».",
+            reply_markup=law_keyboard(),
+        )
+        return
     st = state_of(STORE.data, uid)
     today = core.today_cairo()
     base = selected_day(STORE.data, uid)
@@ -1292,6 +1350,14 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         return
 
     if not by_day and not unclear and not dups:
+        if looks_like_question(text):
+            await update.effective_message.reply_text(
+                "مش متأكد إني فهمت السؤال ده 🤔\n"
+                "لو سؤال عن قانون العمل: اكتب «قانون العمل» واختار البند.\n"
+                "ولو سؤال عن حسابك: اكتب «كام صرفت النهاردة» أو «ملخص الشهر».",
+                reply_markup=law_keyboard(),
+            )
+            return
         await update.effective_message.reply_text(
             "مش لاقي في الكلام حاجة أسجلها 🤔\n"
             "جرب: \"صرفت 50 ع الغدا\" أو \"اتأخرت ربع ساعة\"."
@@ -1747,6 +1813,12 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 reply_markup=law_keyboard(),
             )
         return
+
+    if is_law_question(text):
+        key = law_match(text)
+        if key:
+            await update.effective_message.reply_text(law_answer(key), reply_markup=menu())
+            return
 
     if await handle_pending(update, uid, text):
         return
