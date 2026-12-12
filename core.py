@@ -448,6 +448,7 @@ def default_ledger():
     return {
         "v": 1,
         "settings": {
+            "shift_start": "",
             "overtime_start": "17:30",
             "base_salary": None,
             "grace_minutes": 15,
@@ -470,6 +471,28 @@ NATURE_LABELS = {
 }
 
 NATURE_SUB_LABELS = {"errand": "مأمورية"}
+
+
+_HM = re.compile(r"(\d{1,2})\s*[:.\s]\s*(\d{2})")
+
+
+def parse_hm(text: str):
+    """يقرا وقت زي 9:45 أو 09.45 أو 9 45 ويرجعه HH:MM."""
+    n = (text or "").translate(_AR_DIGITS)
+    m = _HM.search(n)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2))
+    if h > 23 or mi > 59:
+        return None
+    return f"{h:02d}:{mi:02d}"
+
+
+def minutes_between(start_hm: str, end_hm: str) -> int:
+    def mins(v):
+        h, m = v.split(":")
+        return int(h) * 60 + int(m)
+    return mins(end_hm) - mins(start_hm)
 
 
 def get_day(ledger, day: str):
@@ -589,6 +612,15 @@ def day_summary(ledger, day: str) -> str:
     nat = nature_label(ledger, day)
     if nat:
         lines.append(f"نوع اليوم: {nat}")
+        lines.append("")
+    arrival = info.get("arrival")
+    if arrival:
+        shift = (ledger.get("settings", {}) or {}).get("shift_start") or ""
+        if shift:
+            late = max(0, minutes_between(shift, arrival))
+            lines.append(f"الوصول: {arrival} — التأخير: {late} دقيقة")
+        else:
+            lines.append(f"الوصول: {arrival} — التأخير: غير معروف (بداية العمل غير محددة)")
         lines.append("")
     errand = (info.get("errand_name") or "").strip()
     if errand:
