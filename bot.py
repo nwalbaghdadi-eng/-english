@@ -202,6 +202,11 @@ def errand_markup(day: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+async def stale_reply(msg) -> None:
+    await msg.reply_text("الزرار ده قديم أو مش معروف — دي القائمة الحالية:",
+                         reply_markup=main_inline())
+
+
 def menu_rows_for(day: str, owner) -> list:
     """أزرار القائمة اللي هو جواها، عشان تفضل ظاهرة بعد أي حفظ.
 
@@ -656,14 +661,24 @@ def settings_keyboard(ledger) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def clarify_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("صرف", callback_data="ct:expense"),
-         InlineKeyboardButton("دخل", callback_data="ct:income")],
-        [InlineKeyboardButton("بونص", callback_data="ct:bonus"),
-         InlineKeyboardButton("خصم", callback_data="ct:deduction")],
-        [InlineKeyboardButton("بلاش", callback_data="ct:skip")],
-    ])
+def clarify_keyboard(day: str = None) -> InlineKeyboardMarkup:
+    """«الرقم ده إيه؟» — ومعاه بنود اليوم نفسه عشان يختار على طول."""
+    rows = []
+    info = STORE.data.get("days", {}).get(day or "") or {}
+    errands = core.day_errands(info)
+    if errands:
+        eid = cur_errand(day)
+        rows.append([InlineKeyboardButton(
+            f"مصروف المأمورية: {core.errand_name_of(info, eid)}",
+            callback_data="ct:errand")])
+    rows.append([InlineKeyboardButton("مواصلات", callback_data="ct:transport"),
+                 InlineKeyboardButton("مصروف البيت", callback_data="ct:home")])
+    rows.append([InlineKeyboardButton("صرف", callback_data="ct:expense"),
+                 InlineKeyboardButton("دخل", callback_data="ct:income")])
+    rows.append([InlineKeyboardButton("بونص", callback_data="ct:bonus"),
+                 InlineKeyboardButton("خصم", callback_data="ct:deduction")])
+    rows.append([InlineKeyboardButton("بلاش", callback_data="ct:skip")])
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -687,7 +702,7 @@ async def ask_next_question(chat, uid: int) -> None:
     if item.get("reason") == "type":
         await chat.send_message(
             f"❓ الـ {core.money(item.get('amount'))} ج دول إيه؟",
-            reply_markup=clarify_keyboard(),
+            reply_markup=clarify_keyboard(item.get("day")),
         )
     elif item.get("reason") == "amount":
         label = core.LABELS.get(item.get("type"), "المبلغ")
@@ -1307,7 +1322,7 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
-async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
         return
@@ -1348,6 +1363,62 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     if await handle_correction(update, uid, text):
         return
+    st = state_of(STORE.data, uid)
+    if not (st.get("pending") or {}):
+        day_key = selected_day(STORE.data, uid).isoformat()
+        entry, kind = free_entry(day_key, text)
+        if entry:
+            dup = existing_match(day_key, entry["type"], entry["value"],
+                                 entry["note"], entry["cat"])
+            if dup:
+                await update.effective_message.reply_text(
+                    dup_text(dup),
+                    reply_markup=InlineKeyboardMarkup(
+                        menu_rows_for(day_key, st.get("owner") or {})))
+                return
+            core.add_entries(STORE.data, day_key, [entry])
+            st["last_item"] = {"kind": "entry", "day": day_key}
+            await STORE.save()
+            await update.effective_message.reply_text(
+                entries_saved_text(dt.date.fromisoformat(day_key), [entry]),
+                reply_markup=saved_markup(day_key, uid))
+            return
+        if kind:
+            typ_key, label, src = _FREE_KIND[kind]
+            typ = {"expense": core.EXPENSE, "income": core.INCOME, "custody": core.CUSTODY,
+                   "advance": core.ADVANCE, "deduction": core.DEDUCTION, "bonus": core.BONUS,
+                   "lateness": core.LATENESS, "permission": core.PERMISSION,
+                   "overtime": core.OVERTIME}[typ_key]
+            st["pending"] = {"kind": "amount", "type": typ, "cat": None,
+                             "day": day_key, "clause": label, "src": src}
+            mark_inner(uid)
+            await STORE.save()
+            await update.effective_message.reply_text(f"فهمت إنه {label} — المبلغ كام؟")
+            return
+        n_free = core.norm(text)
+        if ("ماموريه" in n_free and not any(ch.isdigit() for ch in text)
+                and not is_errand_total_question(text)
+                and not any(core.norm(w) in n_free for w in _ERRAND_TOTAL_WORDS)):
+            name = re.sub(r"^\s*(مأمورية|ماموريه|المأمورية)\s*", "", text.strip())
+            name = name.strip(" :،.-")
+            if name:
+                info = core.get_day(STORE.data, day_key)
+                errands = info.setdefault("errands", [])
+                found = next((e for e in errands
+                              if core.norm(e["name"]) == core.norm(name)), None)
+                eid = found["id"] if found else "er" + os.urandom(3).hex()
+                if not found:
+                    errands.append({"id": eid, "name": name})
+                info["current_errand"] = eid
+                set_screen(uid, {"kind": "nature", "day": day_key,
+                                 "key": "work", "path": ["errand"]})
+                st["last_item"] = {"kind": "errand_name", "day": day_key, "errand": eid}
+                await STORE.save()
+                await update.effective_message.reply_text(
+                    f"المأمورية: {name}\nاختر البند، أو زوّد مأمورية من «➕ إضافة مأمورية».",
+                    reply_markup=errand_markup(day_key))
+                return
+
     if is_errand_total_question(text):
         day_key = selected_day(STORE.data, uid).isoformat()
         await update.effective_message.reply_text(
@@ -1362,7 +1433,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await handle_text_entries(update, uid, text)
 
 
-async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     if not query:
         return
@@ -1564,6 +1635,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         code = codes[-1]
         sub, _ = find_button(key, codes)
         if sub is None:
+            await stale_reply(query.message)
             return
         if sub.get("action") == "errand":
             await open_errand(query.message, uid, day)
@@ -1737,24 +1809,46 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
                 await STORE.save()
             await query.message.reply_text("تمام، سيبته.")
             return
+        day = item.get("day") or core.today_cairo().isoformat()
+        clause = item.get("clause", "") or ""
+        note = core.desc_of(clause) or clause[:120]
+        if choice == "errand":
+            typ, cat, eid = core.EXPENSE, "errand", cur_errand(day)
+        elif choice == "transport":
+            typ, cat, eid = core.EXPENSE, "work", ""
+        elif choice == "home":
+            typ, cat, eid = core.EXPENSE, "home", ""
+        elif choice in ("expense", "income", "bonus", "deduction"):
+            typ, cat, eid = choice, ("other" if choice == core.EXPENSE else None), ""
+        else:
+            typ, cat, eid = choice, None, ""
         entry = {
             "id": "e-" + os.urandom(4).hex(),
-            "type": choice,
-            "cat": "other" if choice == core.EXPENSE else None,
+            "type": typ,
+            "cat": cat,
             "value": item.get("amount"),
             "unit": "money",
-            "note": item.get("clause", "")[:120],
+            "note": note[:120],
+            "src": "",
+            "errand": eid,
             "at": dt.datetime.now().isoformat(timespec="seconds"),
         }
-        day = item.get("day") or core.today_cairo().isoformat()
         core.add_entries(STORE.data, day, [entry])
         if items:
             st["pending"] = {"items": items}
         else:
             st.pop("pending", None)
         await STORE.save()
-        await query.message.reply_text(entries_saved_text(dt.date.fromisoformat(day), [entry]),
-                                       reply_markup=saved_markup(day, uid))
+        if choice == "errand":
+            set_screen(uid, {"kind": "nature", "day": day, "key": "work", "path": ["errand"]})
+            st["last_item"] = {"kind": "entry", "day": day}
+            await STORE.save()
+            await query.message.reply_text(
+                f"✅ مصروف المأمورية: {core.money(entry['value'])} ج — {entry['note']}",
+                reply_markup=InlineKeyboardMarkup(errand_rows(day)))
+        else:
+            await query.message.reply_text(entries_saved_text(dt.date.fromisoformat(day), [entry]),
+                                           reply_markup=saved_markup(day, uid))
         if items:
             await ask_next_question(update.effective_chat, uid)
         return
@@ -1803,6 +1897,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             )
         return
 
+    log.info("unhandled callback %r", data)
+    await query.message.reply_text(
+        "الزرار ده قديم أو مش معروف — دي القائمة الحالية:",
+        reply_markup=main_inline())
+
 
 # ---------------------------------------------------------------------------
 # صفحة الصحة (Render محتاج بورت مفتوح)
@@ -1821,6 +1920,81 @@ class HealthHandler(BaseHTTPRequestHandler):
         pass
 
 
+# ---------------------------------------------------------------------------
+# تشخيص مؤقت: بيسجل كل رسالة داخلة، حالة البوت وقتها، وكل رد خارج
+# ---------------------------------------------------------------------------
+_DIAG_OUT: list = []
+
+
+def diag_add(kind: str, **fields) -> None:
+    try:
+        ring = STORE.data.get("diag")
+        if not isinstance(ring, list):
+            ring = []
+        entry = {"ts": dt.datetime.now().isoformat(timespec="seconds"), "k": kind}
+        entry.update(fields)
+        STORE.data["diag"] = (ring + [entry])[-40:]
+    except Exception:  # noqa: BLE001
+        log.exception("diag_add failed")
+
+
+def install_diag() -> None:
+    """بيلف ردود البوت عشان تتسجل."""
+    from telegram import Chat as _Chat, Message as _Message
+
+    if getattr(_Message, "_diag_on", False):
+        return
+    orig_reply = _Message.reply_text
+
+    async def reply(self, text=None, *a, **kw):
+        _DIAG_OUT.append((text or "")[:200])
+        return await orig_reply(self, text, *a, **kw)
+
+    _Message.reply_text = reply
+    orig_send = _Chat.send_message
+
+    async def send(self, text=None, *a, **kw):
+        _DIAG_OUT.append((text or "")[:200])
+        return await orig_send(self, text, *a, **kw)
+
+    _Chat.send_message = send
+    _Message._diag_on = True
+    log.info("diagnostics on")
+
+
+async def _diag_run(kind, update, context, fn) -> None:
+    uid = update.effective_user.id if update.effective_user else 0
+    st = state_of(STORE.data, uid)
+    day = st.get("selected_day") or ""
+    _DIAG_OUT.clear()
+    try:
+        await fn(update, context)
+    finally:
+        try:
+            diag_add(
+                kind,
+                text=(getattr(update.effective_message, "text", "") or "")[:160],
+                cb=(update.callback_query.data if update.callback_query else "")[:60],
+                pending=(st.get("pending") or {}).get("kind") or "",
+                where=st.get("where") or "",
+                day=day,
+                errand=(core.errand_name_of(STORE.data.get("days", {}).get(day) or {},
+                                            cur_errand(day)) if day else ""),
+                out=list(_DIAG_OUT)[-3:],
+            )
+            await STORE.save()
+        except Exception:  # noqa: BLE001
+            log.exception("diag failed")
+
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _diag_run("text", update, context, _on_text)
+
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _diag_run("cb", update, context, _on_callback)
+
+
 def start_health_server() -> None:
     port = int(os.getenv("PORT", "8080"))
     try:
@@ -1832,6 +2006,7 @@ def start_health_server() -> None:
 
 
 async def post_init(app: Application) -> None:
+    install_diag()
     await app.bot.set_my_commands([
         BotCommand("start", "ابدأ"),
         BotCommand("today", "اليوم"),
@@ -1872,6 +2047,78 @@ if __name__ == "__main__":
 # أسئلة المجاميع (محلية هنا عشان متبقاش محتاجة تحديث core)
 # --------------------------------------------------------------------------
 _Q_WORDS = ["كام", "مجموع", "الحساب", "اجمالي", "قد ايه", "فاضل", "باقي", "توتال"]
+
+
+_FREE_ROUTES = (
+    (("بونص الوجبه", "بونص وجبه", "بونص الوجبة", "وجبه", "وجبة"), "meal_bonus"),
+    (("اكراميه", "إكرامية"), "gratuity"),
+    (("عهده", "عهدة"), "custody"),
+    (("سلفه", "سلفة", "سلفت"), "advance"),
+    (("جزاء", "خصم", "خصموا"), "deduction"),
+    (("بونص",), "bonus"),
+    (("مواصلات", "تاكسي", "اتوبيس", "أتوبيس", "مترو", "بنزين", "مشروع", "توك توك"), "transport"),
+    (("تاخير", "تأخير", "اتاخرت", "اتأخرت", "تأخرت"), "lateness"),
+    (("اذن", "إذن"), "permission"),
+    (("اوفر", "أوفر", "اضافي", "إضافي", "وقت اضافي"), "overtime"),
+)
+
+_FREE_KIND = {
+    "meal_bonus": ("income", "بونص الوجبة", "errand.meal_bonus"),
+    "gratuity": ("income", "إكرامية", "errand.gratuity"),
+    "custody": ("custody", "عهدة", "errand.custody"),
+    "advance": ("advance", "سلفة", "advance"),
+    "deduction": ("deduction", "جزاء", "deduction"),
+    "bonus": ("bonus", "بونص", "errand.bonus"),
+    "transport": ("expense", "مواصلات", "transport"),
+    "lateness": ("lateness", "تأخير", "lateness"),
+    "permission": ("permission", "إذن", "permission"),
+    "overtime": ("overtime", "وقت إضافي", "overtime"),
+}
+
+
+def free_kind(text: str) -> str:
+    """بيحدد البند من كلامه نفسه."""
+    n = core.norm(text or "")
+    for words, kind in _FREE_ROUTES:
+        if any(core.norm(w) in n for w in words):
+            return kind
+    return ""
+
+
+def free_entry(day: str, text: str):
+    """بيبني بند من جملة حرة: (entry, kind) أو (None, "") لو مش واضح."""
+    kind = free_kind(text)
+    if not kind:
+        return None, ""
+    typ_key, label, src = _FREE_KIND[kind]
+    typ = {"expense": core.EXPENSE, "income": core.INCOME, "custody": core.CUSTODY,
+           "advance": core.ADVANCE, "deduction": core.DEDUCTION, "bonus": core.BONUS,
+           "lateness": core.LATENESS, "permission": core.PERMISSION,
+           "overtime": core.OVERTIME}[typ_key]
+    val = core.find_value(text, typ)[0]
+    if val is None:
+        return None, kind
+    note = core.desc_of(text) or label
+    eid = ""
+    if kind in ("meal_bonus", "gratuity", "custody", "bonus"):
+        eid = cur_errand(day)
+    if kind == "transport":
+        info = STORE.data.get("days", {}).get(day) or {}
+        if len(core.day_errands(info)) == 1:
+            eid = cur_errand(day)
+    entry = {
+        "id": "e-" + os.urandom(4).hex(),
+        "type": typ,
+        "cat": "work" if kind == "transport" else ("errand" if kind in
+                                                   ("meal_bonus", "gratuity", "custody", "bonus") else None),
+        "value": val,
+        "unit": core.UNIT.get(typ, "money"),
+        "note": note[:120],
+        "src": src,
+        "errand": eid,
+        "at": dt.datetime.now().isoformat(timespec="seconds"),
+    }
+    return entry, kind
 
 
 _ERRAND_TOTAL_WORDS = ("مجموع", "حساب", "صرفت", "تكلفه", "تكلفة", "اجمالي", "إجمالي")
