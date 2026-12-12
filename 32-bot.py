@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""مرتبي — بوت تليجرام لتسجيل يوميات المرتب.
+
+- تختار اليوم بزراير، وكل اللي تكتبه بيتسجل على اليوم ده.
+- تحلل الكلام المصري: صرف (بيت/شغل/غير كده)، دخل، تأخير، إذن، غياب، أوفر تايم،
+  بونص، خصم، شغل يوم أجازة.
+- إعدادات: بداية الأوفر تايم + أجر الساعة واليوم اللي تحتاجه آخر الشهر.
+- ملخصات: يوم / أسبوع / شهر + PDF.
+
+المتغيرات المطلوبة على Render:
+  TELEGRAM_BOT_TOKEN
+  UPSTASH_REDIS_REST_URL , UPSTASH_REDIS_REST_TOKEN   (مخزن اليوميات)
+اختياري:
+  OWNER_ID      رقم تيليجرام هيما (افتراضي 103877839)
+  LEDGER_KEY    اسم المفتاح في المخزن
+  PORT          بورت صفحة الصحة
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import io
+import json
+import logging
+import os
+import re
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import httpx
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    Update,
+)
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+import core
+import pdfmake
+
+logging.basicConfig(format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", level=logging.INFO)
+log = logging.getLogger("salary")
+
+OWNER_ID = int(os.getenv("OWNER_ID", "103877839"))
+LOCAL_COPY = "/tmp/salary_ledger.json"
+
+BTN_LOG = "📝 سجل"
+BTN_TODAY = "📅 النهارده"
+BTN_PICK = "🗓 اختار يوم"
+BTN_SUMMARY = "📊 ملخص"
+BTN_SETTINGS = "⚙️ الإعدادات"
+
+MENU = ReplyKeyboardMarkup(
+    [[KeyboardButton(BTN_LOG), KeyboardButton(BTN_TODAY)],
+     [KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
+     [KeyboardButton(BTN_SETTINGS)]],
+    resize_keyboard=True,
+)
+
+WELCOME = (
+    "أهلاً يا هيما 👋\n"
+    "ده بوت مرتبك: كل يوم تسجل فيه اللي حصل، وأنا أجمعلك الحساب.\n"
+    "\n"
+    "اكتب عادي بالمصري، زي:\n"
+    "• صرفت ٥٠ ع الغدا\n"
+    "• اتأخرت ربع ساعة\n"
+    "• اشتغلت أوفر تايم ساعتين\n"
+    "• امبارح خدت إذن ساعة\n"
+    "\n"
+    "من الأزرار تحت: سجل / النهارده / اختار يوم / ملخص / الإعدادات"
+)
+
+
+# ---------------------------------------------------------------------------
+# المخزن: Upstash Redis (REST) + نسخة محلية مؤقتة
+# ---------------------------------------------------------------------------
+class Store:
+    def __init__(self):
+        self.url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
+        self.token = os.getenv("UPSTASH_REDIS_REST_TOKEN") or ""
+        self.key = os.getenv("LEDGER_KEY", "salary:ledger:v1")
+        self.data = core.default_ledger()
+        self.lock = asyncio.Lock()
+        self.remote = bool(self.url and self.token)
+        self.dirty = False
+
+    async def _cmd(self, *parts):
+        async with httpx.AsyncClient(timeout=15) as client:
+            resp = await client.post(
+                self.url,
+                json=list(parts),
+                headers={"Authorization": f"Bearer {self.token}"},
+            )
+            resp.raise_for_status()
+            return resp.json()
+
+    def _merge_defaults(self):
+        base = core.default_ledger()
+        for k, v in base.items():
+            self.data.setdefault(k, v)
+        for k, v in base["settings"].items():
+            self.data["settings"].setdefault(k, v)
+
+    async def load(self) -> None:
+        local = None
+        try:
+            with open(LOCAL_COPY, encoding="utf-8") as fh:
+                local = json.load(fh)
+        except Exception:
+            local = None
+
+        if self.remote:
+            try:
+                res = await self._cmd("GET", self.key)
+                raw = res.get("result")
+                if raw:
+                    data = json.loads(raw) if isinstance(raw, str) else raw
+                    if isinstance(data, dict):
+                        self.data = data
+                        self._merge_defaults()
+                        log.info("ledger loaded from store (%d days)", len(self.data.get("days", {})))
+                        return
+                    log.warning("store returned unexpected payload; keeping local copy")
+                else:
+                    log.info("store is empty")
+                    if local and local.get("days"):
+                        self.data = local
+                        self._merge_defaults()
+                        await self.save()
+                        log.info("local copy pushed to store")
+                        return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("store read failed: %s", exc)
+
+        if local:
+            self.data = local
+            log.info("ledger loaded from local copy (%d days)", len(self.data.get("days", {})))
+        self._merge_defaults()
+
+    async def save(self) -> bool:
+        async with self.lock:
+            self._merge_defaults()
+            blob = json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))
+            try:
+                with open(LOCAL_COPY, "w", encoding="utf-8") as fh:
+                    fh.write(blob)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("local copy write failed: %s", exc)
+            if not self.remote:
+                return False
+            for attempt in range(3):
+                try:
+                    await self._cmd("SET", self.key, blob)
+                    return True
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("store write failed (try %s): %s", attempt + 1, exc)
+                    await asyncio.sleep(1.5 * (attempt + 1))
+            return False
+
+
+STORE = Store()
+
+
+# ---------------------------------------------------------------------------
+# الحالة
+# ---------------------------------------------------------------------------
+def state_of(ledger, uid: int) -> dict:
+    st = ledger.setdefault("state", {}).setdefault(str(uid), {})
+    if not st.get("selected_day"):
+        st["selected_day"] = core.today_cairo().isoformat()
+    return st
+
+
+def selected_day(ledger, uid: int) -> dt.date:
+    raw = state_of(ledger, uid).get("selected_day")
+    try:
+        return dt.date.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return core.today_cairo()
+
+
+def owner_only(update: Update) -> bool:
+    """مين مسموح له. أول واحد بيكلم البوت بيتثبت، وبعد كده مفيش حد تاني."""
+    user = update.effective_user
+    if not user:
+        return False
+    uid = user.id
+    log.info("update from id=%s username=%s name=%s", uid, user.username, user.full_name)
+    claimed = STORE.data.get("owner_id")
+    if claimed:
+        return uid == claimed
+    if uid == OWNER_ID:
+        STORE.data["owner_id"] = uid
+        return True
+    STORE.data["owner_id"] = uid
+    log.warning("owner claimed by first sender id=%s (configured %s)", uid, OWNER_ID)
+    return True
+
+
+async def deny(update: Update) -> None:
+    msg = update.effective_message
+    if msg:
+        await msg.reply_text("البوت ده خاص.")
+
+
+# ---------------------------------------------------------------------------
+# لوحات المفاتيح
+# ---------------------------------------------------------------------------
+def day_keyboard(today: dt.date) -> InlineKeyboardMarkup:
+    days = [today - dt.timedelta(days=i) for i in range(14, -1, -1)]
+    days.reverse()  # الأحدث الأول
+    rows, row = [], []
+    for d in days:
+        row.append(InlineKeyboardButton(f"{core.day_name(d)} {d.day}/{d.month}",
+                                        callback_data=f"d:{d.isoformat()}"))
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def summary_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("اليوم المختار", callback_data="sm:day"),
+         InlineKeyboardButton("الأسبوع", callback_data="sm:week")],
+        [InlineKeyboardButton("الشهر", callback_data="sm:month"),
+         InlineKeyboardButton("حساب المرتب", callback_data="sm:pay")],
+        [InlineKeyboardButton("📄 PDF للشهر", callback_data="sm:pdf")],
+    ])
+
+
+def settings_keyboard(ledger) -> InlineKeyboardMarkup:
+    s = ledger.get("settings", {})
+    rows = [[InlineKeyboardButton(f"⏰ بداية الأوفر تايم: {s.get('overtime_start', '17:30')}",
+                                  callback_data="st:set:overtime_start")]]
+    for key, label in core.MONEY_SETTINGS:
+        val = s.get(key)
+        shown = "مش متحدد" if val in (None, "") else f"{core.money(val)}"
+        rows.append([InlineKeyboardButton(f"{label}: {shown}", callback_data=f"st:set:{key}")])
+    rows.append([InlineKeyboardButton("💼 حساب الشهر", callback_data="sm:pay")])
+    return InlineKeyboardMarkup(rows)
+
+
+def clarify_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("صرف", callback_data="ct:expense"),
+         InlineKeyboardButton("دخل", callback_data="ct:income")],
+        [InlineKeyboardButton("بونص", callback_data="ct:bonus"),
+         InlineKeyboardButton("خصم", callback_data="ct:deduction")],
+        [InlineKeyboardButton("بلاش", callback_data="ct:skip")],
+    ])
+
+
+# ---------------------------------------------------------------------------
+# الردود
+# ---------------------------------------------------------------------------
+def entries_saved_text(day: dt.date, entries) -> str:
+    lines = [f"✅ اتسجل على {core.fmt_day(day)}"]
+    for e in entries:
+        lines.append(core.entry_line(e))
+    return "\n".join(lines)
+
+
+async def ask_next_question(chat, uid: int) -> None:
+    st = state_of(STORE.data, uid)
+    pending = st.get("pending") or {}
+    items = pending.get("items") or []
+    if not items:
+        st.pop("pending", None)
+        return
+    item = items[0]
+    if item.get("reason") == "type":
+        await chat.send_message(
+            f"❓ الـ {core.money(item.get('amount'))} ج دول إيه؟",
+            reply_markup=clarify_keyboard(),
+        )
+    elif item.get("reason") == "amount":
+        label = core.LABELS.get(item.get("type"), "المبلغ")
+        await chat.send_message(f"❓ {label} قد إيه؟ اكتب الرقم بس.")
+
+
+async def handle_setting_phrase(update: Update, uid: int, text: str) -> bool:
+    """«المرتب 8000» / «خصم اليوم 200» — يظبط الإعداد ويأكد القيمة."""
+    key, value = core.parse_setting_command(text)
+    if not key:
+        return False
+    labels = dict(core.MONEY_SETTINGS)
+    STORE.data["settings"][key] = value
+    await STORE.save()
+    if key == "overtime_start":
+        shown = f"بداية الأوفر تايم: {value}"
+    elif key == "grace_minutes":
+        shown = f"سماح التأخير: {core.money(value)} دقيقة"
+    else:
+        shown = f"{labels.get(key, key)}: {core.money(value)} ج"
+    await update.effective_message.reply_text(
+        f"✅ ظبطت {shown}\nمن الإعدادات تقدر تغيرها في أي وقت.",
+        reply_markup=settings_keyboard(STORE.data),
+    )
+    return True
+
+
+async def handle_correction(update: Update, uid: int, text: str) -> bool:
+    """«امسح آخر بند» / «الشاي كان 20 مش 15» / «شيل مصروف امبارح بتاع المواصلات»."""
+    corr = core.parse_correction(text)
+    if not corr:
+        return False
+    today = core.today_cairo()
+    day = core.day_hint(text, today) or selected_day(STORE.data, uid)
+    day_key = day.isoformat()
+    entries = STORE.data.get("days", {}).get(day_key, {}).get("entries", [])
+    if not entries:
+        await update.effective_message.reply_text(f"مفيش حركات في {core.fmt_day(day)} أصلاً.")
+        return True
+    hits = core.find_entries(entries, corr.get("word"), corr.get("last"))
+    if not hits:
+        await update.effective_message.reply_text(
+            f"مش لاقي حركة بالوصف ده في {core.fmt_day(day)}.\n" + core.day_summary(STORE.data, day_key)
+        )
+        return True
+    target = hits[0]
+    if corr["op"] == "delete":
+        entries.remove(target)
+        await STORE.save()
+        await update.effective_message.reply_text(
+            "🗑️ شلت: " + core.entry_line(target) + "\n\n" + core.day_summary(STORE.data, day_key)
+        )
+        return True
+    new_val = corr.get("value")
+    if new_val is None:
+        await update.effective_message.reply_text("القيمة الجديدة قد إيه؟")
+        return True
+    old_line = core.entry_line(target)
+    target["value"] = new_val
+    await STORE.save()
+    await update.effective_message.reply_text(
+        f"✏️ غيرت: {old_line}\nلـ: {core.entry_line(target)}\n\n" + core.day_summary(STORE.data, day_key)
+    )
+    return True
+
+
+async def handle_text_entries(update: Update, uid: int, text: str) -> None:
+    st = state_of(STORE.data, uid)
+    today = core.today_cairo()
+    base = selected_day(STORE.data, uid)
+    entries, unclear = core.parse_message(text, today, STORE.data["settings"].get("overtime_start", "17:30"))
+
+    by_day: dict[str, list] = {}
+    for e in entries:
+        d = core.day_hint(text, today) or base
+        by_day.setdefault(d.isoformat(), []).append(e)
+
+    if by_day:
+        for day_key, items in by_day.items():
+            core.add_entries(STORE.data, day_key, items)
+        st["selected_day"] = list(by_day.keys())[-1]
+        await STORE.save()
+        for day_key, items in by_day.items():
+            await update.effective_message.reply_text(
+                entries_saved_text(dt.date.fromisoformat(day_key), items)
+            )
+
+    if unclear:
+        st["pending"] = {"items": unclear}
+        await STORE.save()
+        await ask_next_question(update.effective_chat, uid)
+        return
+
+    if not by_day and not unclear:
+        await update.effective_message.reply_text(
+            "مش لاقي في الكلام حاجة أسجلها 🤔\n"
+            "جرب: \"صرفت 50 ع الغدا\" أو \"اتأخرت ربع ساعة\"."
+        )
+
+
+async def handle_pending(update: Update, uid: int, text: str) -> bool:
+    st = state_of(STORE.data, uid)
+    pending = st.get("pending") or {}
+    kind = pending.get("kind")
+
+    if kind == "amount":
+        val = core.find_value(text, pending.get("type", core.EXPENSE))[0]
+        if val is None:
+            await update.effective_message.reply_text("اكتب الرقم بس، مثلاً 150")
+            return True
+        entry = {
+            "id": "e-" + os.urandom(4).hex(),
+            "type": pending["type"],
+            "cat": pending.get("cat"),
+            "value": val,
+            "unit": core.UNIT.get(pending["type"], "money"),
+            "note": pending.get("clause", "")[:120],
+            "at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        core.add_entries(STORE.data, pending["day"], [entry])
+        st.pop("pending", None)
+        await STORE.save()
+        await update.effective_message.reply_text(
+            entries_saved_text(dt.date.fromisoformat(pending["day"]), [entry])
+        )
+        return True
+
+    if kind == "setting":
+        key = pending["key"]
+        ok, shown = apply_setting(key, text)
+        if not ok:
+            await update.effective_message.reply_text("مش فاهم القيمة. جرب تاني، مثلاً 18:00 أو 2500")
+            return True
+        st.pop("pending", None)
+        await STORE.save()
+        await update.effective_message.reply_text(f"✅ اتظبط: {shown}", reply_markup=settings_keyboard(STORE.data))
+        return True
+
+    return False
+
+
+def apply_setting(key: str, text: str):
+    raw = core.norm(text).strip()
+    s = STORE.data["settings"]
+    if key == "overtime_start":
+        m = re.search(r"(\d{1,2})(?::|\.|\s)?(\d{2})?", raw)
+        if not m:
+            return False, ""
+        h = int(m.group(1))
+        mi = int(m.group(2)) if m.group(2) else 0
+        if mi > 59:
+            return False, ""
+        if ":" not in raw and h < 12:
+            h += 12  # "6" = 6 بالليل
+        if h > 23:
+            return False, ""
+        s[key] = f"{h:02d}:{mi:02d}"
+        return True, f"بداية الأوفر تايم {s[key]}"
+    val = core.find_value(raw, core.EXPENSE)[0]
+    if val is None:
+        return False, ""
+    s[key] = val
+    labels = dict(core.MONEY_SETTINGS)
+    return True, f"{labels.get(key, key)}: {core.money(val)}"
+
+
+# ---------------------------------------------------------------------------
+# هاندلرز
+# ---------------------------------------------------------------------------
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    uid = update.effective_user.id
+    state_of(STORE.data, uid)
+    await STORE.save()
+    await update.effective_message.reply_text(WELCOME, reply_markup=MENU)
+
+
+async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    uid = update.effective_user.id
+    today = core.today_cairo()
+    st = state_of(STORE.data, uid)
+    st["selected_day"] = today.isoformat()
+    await STORE.save()
+    await update.effective_message.reply_text(core.day_summary(STORE.data, today.isoformat()),
+                                              reply_markup=MENU)
+
+
+async def cmd_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    await update.effective_message.reply_text("ملخص إيه؟", reply_markup=summary_keyboard())
+
+
+async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    await update.effective_message.reply_text(
+        "الإعدادات — دوس على أي حاجة تغيرها:", reply_markup=settings_keyboard(STORE.data)
+    )
+
+
+async def cmd_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    await update.effective_message.reply_text("اختار اليوم:", reply_markup=day_keyboard(core.today_cairo()))
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    await update.effective_message.reply_text(WELCOME, reply_markup=MENU)
+
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    uid = update.effective_user.id
+    text = (update.effective_message.text or "").strip()
+    if not text:
+        return
+
+    if text in (BTN_LOG, "سجل"):
+        d = selected_day(STORE.data, uid)
+        await update.effective_message.reply_text(
+            f"اكتب اللي حصل على {core.fmt_day(d)}.\nمثال: صرفت ٤٠ مواصلات", reply_markup=MENU
+        )
+        return
+    if text in (BTN_TODAY, "النهارده"):
+        await cmd_today(update, context)
+        return
+    if text in (BTN_PICK, "اختار يوم"):
+        await cmd_pick(update, context)
+        return
+    if text in (BTN_SUMMARY, "ملخص"):
+        await cmd_summary(update, context)
+        return
+    if text in (BTN_SETTINGS, "الإعدادات"):
+        await cmd_settings(update, context)
+        return
+
+    if await handle_pending(update, uid, text):
+        return
+    if await handle_setting_phrase(update, uid, text):
+        return
+    if await handle_correction(update, uid, text):
+        return
+    await handle_text_entries(update, uid, text)
+
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if not query:
+        return
+    if not owner_only(update):
+        await query.answer("البوت ده خاص.")
+        return
+    uid = update.effective_user.id
+    data = query.data or ""
+    await query.answer()
+
+    if data.startswith("d:"):
+        day = data.split(":", 1)[1]
+        st = state_of(STORE.data, uid)
+        st["selected_day"] = day
+        await STORE.save()
+        d = dt.date.fromisoformat(day)
+        await query.message.reply_text(
+            f"تمام، شغال على {core.fmt_day(d)}.\nاكتب اللي حصل، أو شوف اللي متسجل:",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("شوف اليوم", callback_data=f"v:{day}")]]),
+        )
+        return
+
+    if data.startswith("v:"):
+        day = data.split(":", 1)[1]
+        await query.message.reply_text(
+            core.day_summary(STORE.data, day),
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("↩️ امسح آخر حركة", callback_data=f"del:{day}")]]),
+        )
+        return
+
+    if data.startswith("del:"):
+        day = data.split(":", 1)[1]
+        entries = STORE.data.get("days", {}).get(day, {}).get("entries", [])
+        if not entries:
+            await query.message.reply_text("مفيش حركات في اليوم ده.")
+            return
+        removed = entries.pop()
+        await STORE.save()
+        await query.message.reply_text("🗑️ اتشالت: " + core.entry_line(removed))
+        return
+
+    if data.startswith("ct:"):
+        choice = data.split(":", 1)[1]
+        st = state_of(STORE.data, uid)
+        pending = st.get("pending") or {}
+        items = pending.get("items") or []
+        if not items:
+            await query.message.reply_text("مفيش سؤال مفتوح.")
+            return
+        item = items.pop(0)
+        if choice == "skip":
+            if items:
+                st["pending"] = {"items": items}
+                await STORE.save()
+                await ask_next_question(update.effective_chat, uid)
+            else:
+                st.pop("pending", None)
+                await STORE.save()
+            await query.message.reply_text("تمام، سيبته.")
+            return
+        entry = {
+            "id": "e-" + os.urandom(4).hex(),
+            "type": choice,
+            "cat": "other" if choice == core.EXPENSE else None,
+            "value": item.get("amount"),
+            "unit": "money",
+            "note": item.get("clause", "")[:120],
+            "at": dt.datetime.now().isoformat(timespec="seconds"),
+        }
+        day = item.get("day") or core.today_cairo().isoformat()
+        core.add_entries(STORE.data, day, [entry])
+        if items:
+            st["pending"] = {"items": items}
+        else:
+            st.pop("pending", None)
+        await STORE.save()
+        await query.message.reply_text(entries_saved_text(dt.date.fromisoformat(day), [entry]))
+        if items:
+            await ask_next_question(update.effective_chat, uid)
+        return
+
+    if data.startswith("st:set:"):
+        key = data.split(":", 2)[2]
+        st = state_of(STORE.data, uid)
+        st["pending"] = {"kind": "setting", "key": key}
+        await STORE.save()
+        labels = dict(core.MONEY_SETTINGS)
+        if key == "overtime_start":
+            await query.message.reply_text("اكتب الساعة اللي بعدها يبدأ الأوفر تايم، مثلاً 18:00")
+        else:
+            await query.message.reply_text(f"اكتب قيمة {labels.get(key, key)} بالأرقام.")
+        return
+
+    if data.startswith("sm:"):
+        what = data.split(":", 1)[1]
+        today = core.today_cairo()
+        if what == "day":
+            day = selected_day(STORE.data, uid).isoformat()
+            await query.message.reply_text(core.day_summary(STORE.data, day))
+        elif what == "week":
+            start, end = core.week_bounds(today)
+            await query.message.reply_text(core.range_summary(
+                STORE.data, start, end, f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"))
+        elif what == "month":
+            start, end = core.month_bounds(today)
+            await query.message.reply_text(core.range_summary(
+                STORE.data, start, end, f"شهر {today.month}/{today.year}"))
+        elif what == "pay":
+            await query.message.reply_text(core.pay_summary(STORE.data, today.year, today.month))
+        elif what == "pdf":
+            try:
+                blob = pdfmake.build_pdf(STORE.data, today.year, today.month)
+            except Exception as exc:  # noqa: BLE001
+                log.exception("pdf failed: %s", exc)
+                await query.message.reply_text("مش قادر أعمل الـ PDF دلوقتي.")
+                return
+            await query.message.reply_document(
+                document=io.BytesIO(blob),
+                filename=f"salary-{today.year}-{today.month:02d}.pdf",
+                caption=f"📄 كشف شهر {today.month}/{today.year}",
+            )
+        return
+
+
+# ---------------------------------------------------------------------------
+# صفحة الصحة (Render محتاج بورت مفتوح)
+# ---------------------------------------------------------------------------
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"salary bot is alive"
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def start_health_server() -> None:
+    port = int(os.getenv("PORT", "8080"))
+    try:
+        server = HTTPServer(("0.0.0.0", port), HealthHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        log.info("health page on port %s", port)
+    except OSError as exc:
+        log.warning("health page not started (%s) - bot still works", exc)
+
+
+async def post_init(app: Application) -> None:
+    await app.bot.set_my_commands([
+        BotCommand("start", "ابدأ"),
+        BotCommand("today", "النهارده"),
+        BotCommand("summary", "ملخص"),
+        BotCommand("settings", "الإعدادات"),
+        BotCommand("help", "مساعدة"),
+    ])
+
+
+def main() -> None:
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    asyncio.run(STORE.load())
+    if not STORE.remote:
+        log.warning("UPSTASH_REDIS_REST_URL/TOKEN مش متظبطين — البيانات هتضيع مع أي restart")
+
+    start_health_server()
+
+    app = Application.builder().token(token).post_init(post_init).build()
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("today", cmd_today))
+    app.add_handler(CommandHandler("summary", cmd_summary))
+    app.add_handler(CommandHandler("settings", cmd_settings))
+    app.add_handler(CommandHandler("pick", cmd_pick))
+    app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    log.info("salary bot is running")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
