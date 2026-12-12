@@ -246,11 +246,11 @@ def nature_key_of(info) -> str:
 
 
 def day_screen(day: str):
-    """شاشة اليوم المشتقة من نوعه المخزن. مفيش تاريخ مخزن، مفيش ستاك."""
-    key = nature_key_of(STORE.data.get("days", {}).get(day) or {})
-    if key:
+    """أزرار اليوم حسب نوعه المخزن. لو مفيش نوع، منيو العمل الافتراضي."""
+    key = nature_key_of(STORE.data.get("days", {}).get(day) or {}) or "work"
+    if key in NATURES and NATURES[key].get("subs"):
         return {"kind": "nature", "day": day, "key": key, "path": []}
-    return {"kind": "day_types", "day": day}
+    return {"kind": "nature", "day": day, "key": "work", "path": []}
 
 
 def hist_of(uid: int):
@@ -268,24 +268,26 @@ def push_screen(uid: int, screen) -> None:
         del hist[:-NAV_MAX]
 
 
-async def go_back(msg, uid: int) -> None:
-    """الرجوع الوحيد في البوت.
+async def go_back(msg, uid: int, day: str = None) -> None:
+    """الرجوع الوحيد في البوت، بقاعدة واحدة بدون أي تاريخ.
 
-    لو في سؤال مفتوح (مبلغ/وقت/سبب/اسم) بيقفله ويرجع للقائمة اللي جواه.
-    لو مفيش سؤال، بيطلع خطوة واحدة من تاريخ الشاشات.
+    من جوه اليوم (سؤال مفتوح أو صف إجراءات) → أزرار اليوم.
+    من أزرار اليوم → القائمة الرئيسية.
+    شاشة أنواع اليوم مبتظهرش من الرجوع أبدًا.
     """
     st = state_of(STORE.data, uid)
-    had_prompt = st.pop("pending", None) is not None
-    hist = st.setdefault("hist", [])
-    if not had_prompt:
-        if hist:
-            hist.pop()
-    if not hist:
-        hist.append({"kind": "main"})
-    await render_screen(msg, uid, hist[-1], append=False)
+    st.pop("pending", None)
+    where = st.get("where") or "menu"
+    day = day or st.get("selected_day") or core.today_cairo().isoformat()
+    if where == "inner":
+        await render_screen(msg, uid, day_screen(day), append=False)
+        return
+    await render_screen(msg, uid, {"kind": "main"}, append=False)
 
 
 async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
+    st = state_of(STORE.data, uid)
+    st["where"] = "inner" if (screen or {}).get("kind") == "entry" else "menu"
     if append:
         push_screen(uid, screen)
     await STORE.save()
@@ -293,9 +295,11 @@ async def render_screen(msg, uid: int, screen, text=None, append=True) -> None:
 
 
 def saved_markup(day: str, uid: int = None) -> InlineKeyboardMarkup:
-    """صف الإجراءات، وبيتسجل كخطوة في التاريخ فوق الشاشة اللي أنتجته."""
+    """صف الإجراءات، وبيعلم إننا جوه اليوم (مش على أزراره)."""
     uid = uid or OWNER_ID
-    push_screen(uid, {"kind": "entry", "day": day})
+    st = state_of(STORE.data, uid)
+    st["where"] = "inner"
+    st.pop("hist", None)
     return InlineKeyboardMarkup(action_rows(day))
 
 
@@ -1114,7 +1118,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             await render_screen(query.message, uid, {"kind": "main"})
             return
         if what == "back":
-            await go_back(query.message, uid)
+            await go_back(query.message, uid, day)
             return
         if what == "ok":
             st = state_of(STORE.data, uid)
@@ -1188,11 +1192,12 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
 
     if data.startswith("bk:"):
-        await go_back(query.message, uid)
+        await go_back(query.message, uid, data.split(":", 1)[1])
         return
 
     if data.startswith("natb:"):
-        await go_back(query.message, uid)
+        parts = data.split(":", 3)
+        await go_back(query.message, uid, parts[1] if len(parts) > 1 else None)
         return
 
     if data.startswith("nats:"):
@@ -1214,6 +1219,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         if sub.get("action") == "text":
             st = state_of(STORE.data, uid)
             st["pending"] = {"kind": "text", "day": day, "field": sub["field"]}
+            st["where"] = "inner"
             await STORE.save()
             await query.message.reply_text(sub.get("prompt", "اكتب النص."))
             return
@@ -1222,6 +1228,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             st = state_of(STORE.data, uid)
             core.set_nature(STORE.data, day, key)
             st["pending"] = {"kind": "arrival", "day": day}
+            st["where"] = "inner"
             await STORE.save()
             await query.message.reply_text(
                 "معاد الوصول: اكتب الساعة والدقيقة، مثال 9:45")
@@ -1230,6 +1237,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             st = state_of(STORE.data, uid)
             st["pending"] = {"kind": "amount", "type": sub["type"], "cat": None,
                              "day": day, "clause": sub.get("note", "")}
+            st["where"] = "inner"
             await STORE.save()
             await query.message.reply_text("بكم؟")
             return
@@ -1252,6 +1260,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             core.set_nature(STORE.data, day, key)
             st["pending"] = {"kind": "transport", "day": day,
                              "note": sub.get("note") or "مواصلات"}
+            st["where"] = "inner"
             await STORE.save()
             await query.message.reply_text(
                 "مصروف مواصلات يوم العمل.\n"
