@@ -1,0 +1,5 @@
+python-telegram-bot>=21.0
+httpx>=0.27
+reportlab>=4.0
+arabic-reshaper>=3.0
+python-bidi>=0.4.2
