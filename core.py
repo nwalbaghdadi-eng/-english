@@ -846,11 +846,17 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
     if not days:
         lines.append("مفيش حاجة متسجلة في الفترة دي.")
         return "\n".join(lines)
+    itemized = len(days) <= 7          # الأسبوع بيتفصّل بند بند، الشهر بيسيب اليوم بسطر
     for d in days:
         dt_ = day_totals(ledger, d.isoformat())
         out = dt_[EXPENSE]
         inn = dt_[INCOME] + dt_[BONUS]
         lines.append(f"• {fmt_day(d)}: خرج {money(out)} / دخل {money(inn)}")
+        if itemized:
+            for e in (ledger.get("days", {}).get(d.isoformat(), {}).get("entries") or []):
+                lines.append("   " + entry_line(e))
+        if dt_.get("pending_bonus"):
+            lines.append(f"   ⏳ معلّق: {money(dt_['pending_bonus'])} ج")
     lines.append("")
     if t[EXPENSE]:
         lines.append(f"خرج كله: {money(t[EXPENSE])} ج")
