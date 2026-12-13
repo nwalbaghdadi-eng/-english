@@ -189,6 +189,8 @@ def errand_rows(day: str) -> list:
     rows = [[InlineKeyboardButton(sub_label(day, ["errand", sub["code"]], sub),
                                   callback_data=f"nats:{day}:work:errand.{sub['code']}")]
             for sub in (node.get("subs") or [])]
+    if core.pending_bonus_entries(STORE.data, day):
+        rows.append([InlineKeyboardButton(BTN_BONUS_PENDING, callback_data=f"pb:{day}")])
     rows.append([InlineKeyboardButton("➕ إضافة مأمورية", callback_data=f"ern:{day}")])
     if core.day_errands(STORE.data.get("days", {}).get(day) or {}):
         rows.append([InlineKeyboardButton("🗑 حذف المأمورية", callback_data=f"erx:{day}")])
@@ -358,7 +360,13 @@ def summary_view_screen(scope) -> dict:
 
 def summary_view_markup(scope) -> InlineKeyboardMarkup:
     day = (scope or {}).get("day") or core.today_cairo().isoformat()
-    rows = [[InlineKeyboardButton("✏️ تعديل", callback_data="su:edit"),
+    rows = []
+    if scope_pending(scope):
+        start = (scope or {}).get("start") or day
+        end = (scope or {}).get("end") or day
+        rows.append([InlineKeyboardButton(BTN_BONUS_PENDING,
+                                          callback_data=f"pb:{day}:{start}:{end}")])
+    rows += [[InlineKeyboardButton("✏️ تعديل", callback_data="su:edit"),
              InlineKeyboardButton("🗑 حذف", callback_data="su:del")],
             [InlineKeyboardButton("↩️ رجوع للقائمة السابقة", callback_data=f"bk:{day}"),
              InlineKeyboardButton("🏠 القائمة الرئيسية", callback_data="su:home")]]
@@ -577,6 +585,9 @@ ACTION_DEL = "🗑 حذف البند"
 ACTION_BACK = "↩️ رجوع للقائمة السابقة"
 ACTION_HOME = "🏠 القائمة الرئيسية"
 ACTION_TYPE = "تغيير نوع اليوم"
+BTN_RECEIVED = "✅ مستلم"
+BTN_PENDING = "⏳ معلّق"
+BTN_BONUS_PENDING = "📥 تأكيد البونص المعلّق"
 
 
 def action_rows(day: str):
@@ -629,6 +640,11 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
         return law_keyboard()
     if kind == "pick":
         return day_keyboard(core.today_cairo())
+    if kind == "bonus_pending":
+        return bonus_pending_markup(screen)
+    if kind == "bonus_confirm":
+        return bonus_confirm_markup(screen.get("day") or day,
+                                    screen.get("entry_id") or "")
     if kind == "summary_view":
         return summary_view_markup(screen.get("scope") or {})
     if kind == "period_delete":
@@ -676,6 +692,73 @@ def screen_markup(screen) -> InlineKeyboardMarkup:
     return main_inline()
 
 
+def scope_pending(scope) -> list:
+    """كل البونص المعلّق في نطاق الملخص (يوم/أسبوع/شهر)، باليوم اللي اتسجل فيه."""
+    scope = scope or {}
+    out = []
+    for d in scope_days(scope):
+        for e in core.pending_bonus_entries(STORE.data, d):
+            out.append((d, e))
+    return out
+
+
+def bonus_pending_text(screen) -> str:
+    items = pending_items(screen)
+    head = "⏳ بونص معلّق"
+    day = (screen or {}).get("day")
+    if day and not (screen or {}).get("scope"):
+        head += f" — {core.fmt_day(dt.date.fromisoformat(day))}"
+    if not items:
+        return head + "\n\nمفيش بونص معلّق هنا."
+    lines = [head, ""]
+    for d, e in items:
+        lines.append(f"• {core.money(e.get('value'))} ج — "
+                     f"{core.fmt_day(dt.date.fromisoformat(d))}")
+    lines.append("")
+    lines.append("اختار اللي استلمته:")
+    return "\n".join(lines)
+
+
+def pending_items(screen) -> list:
+    scope = (screen or {}).get("scope")
+    if scope:
+        return scope_pending(scope)
+    day = (screen or {}).get("day") or core.today_cairo().isoformat()
+    return [(day, e) for e in core.pending_bonus_entries(STORE.data, day)]
+
+
+def bonus_pending_markup(screen) -> InlineKeyboardMarkup:
+    day = (screen or {}).get("day") or core.today_cairo().isoformat()
+    rows = []
+    for d, e in pending_items(screen):
+        rows.append([InlineKeyboardButton(
+            f"بونص {core.money(e.get('value'))} ج — {core.fmt_day(dt.date.fromisoformat(d))}",
+            callback_data=f"pc:{d}:{e['id']}")])
+    if not rows:
+        rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
+        return InlineKeyboardMarkup(rows)
+    rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def bonus_confirm_text(day: str, entry_id: str) -> str:
+    info = STORE.data.get("days", {}).get(day) or {}
+    e = next((x for x in (info.get("entries") or []) if x.get("id") == entry_id), None)
+    if e is None:
+        return "البونص ده مش موجود خلاص."
+    return (f"استلمت بونص {core.money(e.get('value'))} ج "
+            f"من يوم {core.fmt_day(dt.date.fromisoformat(day))}؟\n\n"
+            "هيتحول من معلّق لمستلم، ويدخل الدخل في حساب اليوم ده.")
+
+
+def bonus_confirm_markup(day: str, entry_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ أيوه استلمته", callback_data=f"py:{day}:{entry_id}")],
+        [InlineKeyboardButton("لأ بلاش", callback_data=f"pn:{day}:{entry_id}")],
+        [InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")],
+    ])
+
+
 def screen_text(screen) -> str:
     kind = (screen or {}).get("kind")
     day = (screen or {}).get("day") or core.today_cairo().isoformat()
@@ -716,6 +799,11 @@ def screen_text(screen) -> str:
         return month_delete_question(screen.get("month") or "")
     if kind == "day_types":
         return f"ما نوع يوم {core.fmt_day(dt.date.fromisoformat(day))}؟"
+    if kind == "bonus_pending":
+        return bonus_pending_text(screen)
+    if kind == "bonus_confirm":
+        return bonus_confirm_text(screen.get("day") or day,
+                                  screen.get("entry_id") or "")
     if kind == "nature":
         key = screen.get("key")
         path = screen.get("path") or []
@@ -1775,6 +1863,18 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
     pending = st.get("pending") or {}
     kind = pending.get("kind")
 
+    if kind == "bonus_state":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        eid = pending.get("entry_id") or ""
+        await update.effective_message.reply_text(
+            "اختار من الزرارين: البونص ده مستلم ولا لسه معلّق؟",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(BTN_RECEIVED, callback_data=f"bs:{day}:{eid}:r"),
+                InlineKeyboardButton(BTN_PENDING, callback_data=f"bs:{day}:{eid}:p"),
+            ]]),
+        )
+        return True
+
     if kind == "amount":
         val = core.find_value(text, pending.get("type", core.EXPENSE))[0]
         if val is None:
@@ -1803,6 +1903,22 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         core.add_entries(STORE.data, pending["day"], [entry])
         st.pop("pending", None)
         st["last_item"] = {"kind": "entry", "day": pending["day"]}
+        if entry["type"] == core.BONUS:
+            # البونص بيسأل حالته: مستلم ولا معلّق
+            st["pending"] = {"kind": "bonus_state", "day": pending["day"],
+                             "entry_id": entry["id"]}
+            await STORE.save()
+            await update.effective_message.reply_text(
+                f"✅ اتسجل بونص {core.money(val)} ج.\n"
+                "استلمته ولا لسه معلّق؟",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(BTN_RECEIVED,
+                                         callback_data=f"bs:{pending['day']}:{entry['id']}:r"),
+                    InlineKeyboardButton(BTN_PENDING,
+                                         callback_data=f"bs:{pending['day']}:{entry['id']}:p"),
+                ]]),
+            )
+            return True
         await STORE.save()
         await update.effective_message.reply_text(
             entries_saved_text(dt.date.fromisoformat(pending["day"]), [entry]),
@@ -2730,6 +2846,77 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         set_screen(uid, {"kind": "nature", "day": day, "key": key, "path": []})
         await query.message.reply_text(f"{item.get('label', '')} — ما البنود؟",
                                        reply_markup=nature_submenu(day, key))
+        return
+
+    if data.startswith("bs:"):
+        parts = data.split(":")
+        day, eid, choice = parts[1], parts[2], parts[3]
+        info = core.get_day(STORE.data, day)
+        target = next((e for e in (info.get("entries") or []) if e.get("id") == eid), None)
+        st = state_of(STORE.data, uid)
+        st.pop("pending", None)
+        if target is None:
+            await query.message.reply_text("البونص ده مش موجود خلاص.",
+                                           reply_markup=saved_markup(day, uid))
+            return
+        if choice == "p":
+            target["state"] = "pending"
+            target["pending_on"] = core.today_cairo().isoformat()
+            text = (f"⏳ اتسجل معلّق: بونص {core.money(target.get('value'))} ج.\n"
+                    "موجود في حساب المأمورية، ومش داخل الدخل ولا اللي في إيدك "
+                    "لحد ما تأكد استلامه.")
+        else:
+            target.pop("state", None)
+            target["received_on"] = core.today_cairo().isoformat()
+            text = (f"✅ اتسجل مستلم: بونص {core.money(target.get('value'))} ج — "
+                    "داخل الدخل.")
+        st["last_item"] = {"kind": "entry", "day": day}
+        await STORE.save()
+        await query.message.reply_text(text, reply_markup=saved_markup(day, uid))
+        return
+
+    if data.startswith("pb:"):
+        parts = data.split(":")
+        day = parts[1]
+        screen = {"kind": "bonus_pending", "day": day}
+        if len(parts) > 3 and parts[2] and parts[3]:
+            screen["scope"] = {"kind": "range", "start": parts[2], "end": parts[3],
+                               "title": ""}
+        await render_screen(query.message, uid, screen)
+        return
+
+    if data.startswith("pc:"):
+        parts = data.split(":")
+        day, eid = parts[1], parts[2]
+        await render_screen(query.message, uid,
+                            {"kind": "bonus_confirm", "day": day, "entry_id": eid})
+        return
+
+    if data.startswith("py:"):
+        parts = data.split(":")
+        day, eid = parts[1], parts[2]
+        info = core.get_day(STORE.data, day)
+        target = next((e for e in (info.get("entries") or []) if e.get("id") == eid), None)
+        st = state_of(STORE.data, uid)
+        st.pop("pending", None)
+        if target is None:
+            await query.message.reply_text("البونص ده مش موجود خلاص.",
+                                           reply_markup=main_inline())
+            return
+        target.pop("state", None)
+        target["received_on"] = core.today_cairo().isoformat()
+        st["last_item"] = {"kind": "entry", "day": day}
+        await STORE.save()
+        await query.message.reply_text(
+            f"✅ تم. بونص {core.money(target.get('value'))} ج بقى مستلم — "
+            f"دخل في حساب يوم {core.fmt_day(dt.date.fromisoformat(day))}.",
+            reply_markup=saved_markup(day, uid))
+        return
+
+    if data.startswith("pn:"):
+        parts = data.split(":")
+        day = parts[1]
+        await render_screen(query.message, uid, {"kind": "bonus_pending", "day": day})
         return
 
     if data.startswith("bk:"):
