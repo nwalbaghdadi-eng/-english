@@ -50,6 +50,8 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    TypeHandler,
+    ApplicationHandlerStop,
     filters,
 )
 
@@ -60,7 +62,6 @@ logging.basicConfig(format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", 
 log = logging.getLogger("salary")
 
 OWNER_ID = int(os.getenv("OWNER_ID", "8211631693"))
-LOCAL_COPY = "/tmp/salary_ledger.json"
 
 BTN_LOG = "📝 سجل"
 BTN_TODAY = "📅 اليوم"
@@ -1068,25 +1069,76 @@ def welcome_text(today=None) -> str:
 # ---------------------------------------------------------------------------
 # المخزن: Upstash Redis (REST) + نسخة محلية مؤقتة
 # ---------------------------------------------------------------------------
+STORE_UNAVAILABLE_REPLY = "مش قادر أوصل لسجل المرتب دلوقتي. مقدرتش أأكد الحفظ. جرّب تاني بعد شوية."
+
+
+class StoreUnavailable(RuntimeError):
+    pass
+
+
 class Store:
+    # Compare the exact version loaded from Redis at write time. Preserve the
+    # prior snapshot on any day or entry drop, including a confirmed delete.
+    CAS = """
+local current = redis.call('GET', KEYS[1])
+if not current then return 0 end
+local version = redis.sha1hex(current)
+if version == redis.sha1hex(ARGV[2]) then return 1 end
+if version ~= ARGV[1] then return 0 end
+if ARGV[3] == '1' then redis.call('SET', KEYS[2], current, 'NX') end
+redis.call('SET', KEYS[1], ARGV[2])
+return 1
+"""
+
     def __init__(self):
         self.url = (os.getenv("UPSTASH_REDIS_REST_URL") or "").rstrip("/")
         self.token = os.getenv("UPSTASH_REDIS_REST_TOKEN") or ""
         self.key = os.getenv("LEDGER_KEY", "salary:ledger:v1")
         self.data = core.default_ledger()
         self.lock = asyncio.Lock()
+        self.write_lock = threading.Lock()
         self.remote = bool(self.url and self.token)
-        self.dirty = False
+        self.require_durable = self.remote  # main enables this even without credentials
+        self.version = None
+        self.size = (0, 0)
 
-    async def _cmd(self, *parts):
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(
+    @property
+    def ready(self):
+        return not self.require_durable or self.version is not None
+
+    def _cmd(self, *parts):
+        with httpx.Client(timeout=8) as client:
+            resp = client.post(
                 self.url,
                 json=list(parts),
                 headers={"Authorization": f"Bearer {self.token}"},
             )
             resp.raise_for_status()
-            return resp.json()
+            payload = resp.json()
+        if not isinstance(payload, dict) or payload.get("error") or "result" not in payload:
+            raise StoreUnavailable("Unexpected Redis reply")
+        return payload["result"]
+
+    @staticmethod
+    def _measure(data):
+        if not isinstance(data, dict) or not all(
+            isinstance(data.get(k), dict) for k in ("days", "state", "settings")
+        ):
+            raise StoreUnavailable("Invalid ledger shape")
+        count = 0
+        for day, info in data["days"].items():
+            try:
+                if dt.date.fromisoformat(day).isoformat() != day:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise StoreUnavailable("Invalid ledger date") from None
+            if not isinstance(info, dict):
+                raise StoreUnavailable("Invalid ledger day")
+            entries = info.get("entries", [])
+            if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+                raise StoreUnavailable("Invalid ledger entries")
+            count += len(entries)
+        return len(data["days"]), count
 
     def _merge_defaults(self):
         base = core.default_ledger()
@@ -1095,61 +1147,55 @@ class Store:
         for k, v in base["settings"].items():
             self.data["settings"].setdefault(k, v)
 
-    async def load(self) -> None:
-        local = None
-        try:
-            with open(LOCAL_COPY, encoding="utf-8") as fh:
-                local = json.load(fh)
-        except Exception:
-            local = None
-
-        if self.remote:
-            try:
-                res = await self._cmd("GET", self.key)
-                raw = res.get("result")
-                if raw:
-                    data = json.loads(raw) if isinstance(raw, str) else raw
-                    if isinstance(data, dict):
-                        self.data = data
-                        self._merge_defaults()
-                        log.info("ledger loaded from store (%d days)", len(self.data.get("days", {})))
-                        return
-                    log.warning("store returned unexpected payload; keeping local copy")
-                else:
-                    log.info("store is empty")
-                    if local and local.get("days"):
-                        self.data = local
-                        self._merge_defaults()
-                        await self.save()
-                        log.info("local copy pushed to store")
-                        return
-            except Exception as exc:  # noqa: BLE001
-                log.warning("store read failed: %s", exc)
-
-        if local:
-            self.data = local
-            log.info("ledger loaded from local copy (%d days)", len(self.data.get("days", {})))
-        self._merge_defaults()
-
-    async def save(self) -> bool:
-        async with self.lock:
-            self._merge_defaults()
-            blob = json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))
-            try:
-                with open(LOCAL_COPY, "w", encoding="utf-8") as fh:
-                    fh.write(blob)
-            except Exception as exc:  # noqa: BLE001
-                log.warning("local copy write failed: %s", exc)
+    def _load(self):
+        with self.write_lock:
+            self.version = None
             if not self.remote:
-                return False
-            for attempt in range(3):
-                try:
-                    await self._cmd("SET", self.key, blob)
-                    return True
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("store write failed (try %s): %s", attempt + 1, exc)
-                    await asyncio.sleep(1.5 * (attempt + 1))
-            return False
+                raise StoreUnavailable("Missing Redis configuration")
+            try:
+                raw = self._cmd("GET", self.key)
+                if not isinstance(raw, str) or not raw:
+                    raise StoreUnavailable("Redis ledger missing; refusing to start empty")
+                data = json.loads(raw)
+                size = self._measure(data)
+            except Exception as exc:
+                log.warning("ledger load refused (%s)", type(exc).__name__)
+                raise StoreUnavailable("Could not load the durable ledger") from None
+            self.data = data
+            self._merge_defaults()
+            self.size = size
+            self.version = hashlib.sha1(raw.encode()).hexdigest()
+            log.info("ledger loaded from store (%d days, %d entries)", *size)
+
+    async def load(self):
+        await asyncio.to_thread(self._load)
+
+    def save_sync(self):
+        if not self.require_durable:
+            return False  # synthetic tests, never an on-disk fallback
+        with self.write_lock:
+            if not self.ready:
+                raise StoreUnavailable("No verified Redis version to save against")
+            try:
+                size = self._measure(self.data)
+                self._merge_defaults()
+                blob = json.dumps(self.data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                backup = f"{self.key}:before-shrink:{self.version}"
+                shrink = any(new < old for new, old in zip(size, self.size))
+                if self._cmd("EVAL", self.CAS, 2, self.key, backup, self.version, blob,
+                             "1" if shrink else "0") != 1:
+                    raise StoreUnavailable("Redis ledger changed; refusing stale save")
+            except Exception as exc:
+                self.version = None
+                log.warning("ledger save refused (%s)", type(exc).__name__)
+                raise StoreUnavailable("Could not save the durable ledger") from None
+            self.version = hashlib.sha1(blob.encode()).hexdigest()
+            self.size = size
+            return True
+
+    async def save(self):
+        async with self.lock:
+            return await asyncio.to_thread(self.save_sync)
 
 
 STORE = Store()
@@ -1630,16 +1676,7 @@ def tg_send(text: str) -> None:
 
 def save_now() -> bool:
     """حفظ فوري من غير event loop — الطلب جاي من ثريد الـ HTTP."""
-    if not STORE.remote:
-        return False
-    payload = json.dumps(["SET", STORE.key,
-                          json.dumps(STORE.data, ensure_ascii=False)]).encode()
-    req = urllib.request.Request(
-        STORE.url, data=payload,
-        headers={"Authorization": f"Bearer {STORE.token}",
-                 "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        return json.loads(resp.read().decode()).get("result") == "OK"
+    return STORE.save_sync()
 
 
 def law_close(ident: str = "", question: str = "", answer: str = "",
@@ -1725,6 +1762,8 @@ def lawout_clear() -> None:
 
 async def lawout_once() -> int:
     """دورة واحدة: يقرا الطلبات، يبعت الجواب، يقفل السؤال، ويفضي الطابور."""
+    if not STORE.ready:
+        return 0
     items = await asyncio.to_thread(lawout_pull)
     done = 0
     for it in items:
@@ -3356,11 +3395,13 @@ class HealthHandler(BaseHTTPRequestHandler):
                 return self._json(503, {"ok": False, "error": "law routes off: LAW_KEY_SECRET not set"})
             if not law_key_ok(self.headers.get("X-Law-Key", "")):
                 return self._json(403, {"ok": False, "error": "bad key"})
+            if not STORE.ready:
+                return self._json(503, {"ok": False, "error": "ledger unavailable"})
             op = law_open()
             return self._json(200, {"ok": True, "open": len(op), "flags": op})
-        store = "store=on" if STORE.remote else "store=off"
+        store = "store=unavailable" if not STORE.ready else ("store=on" if STORE.remote else "store=off")
         body = f"salary bot is alive | {store} | days={len(STORE.data.get('days', {}))}".encode()
-        self.send_response(200)
+        self.send_response(200 if STORE.ready else 503)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -3374,6 +3415,8 @@ class HealthHandler(BaseHTTPRequestHandler):
             return self._json(503, {"ok": False, "error": "law routes off: LAW_KEY_SECRET not set"})
         if not law_key_ok(self.headers.get("X-Law-Key", "")):
             return self._json(403, {"ok": False, "error": "bad key"})
+        if not STORE.ready:
+            return self._json(503, {"ok": False, "error": "ledger unavailable"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
             payload = json.loads((self.rfile.read(n) or b"{}").decode() or "{}")
@@ -3485,9 +3528,40 @@ async def _diag_run(kind, update, context, fn) -> None:
             log.exception("diag failed")
 
 
+async def store_unavailable(update) -> None:
+    msg = getattr(update, "effective_message", None)
+    cq = getattr(update, "callback_query", None)
+    if cq is not None:
+        try:
+            await cq.answer()
+        except Exception:
+            pass
+    if msg is not None:
+        if owner_only(update):
+            await msg.reply_text(STORE_UNAVAILABLE_REPLY)
+        else:
+            await deny(update)
+
+
+async def require_store(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if STORE.ready or not getattr(update, "effective_message", None):
+        return
+    if owner_only(update):
+        try:
+            await STORE.load()
+            return
+        except StoreUnavailable:
+            pass
+    await store_unavailable(update)
+    raise ApplicationHandlerStop
+
+
 async def on_error(update, context) -> None:
     """أي استثناء بيتسجل في التشخيص، والمستخدم بياخد رد بدل السكوت."""
     err = context.error if context is not None else None
+    if isinstance(err, StoreUnavailable):
+        await store_unavailable(update)
+        return
     if "Conflict" in type(err).__name__:
         POLL_CONFLICT["hit"] = True
     tb = ""
@@ -3548,6 +3622,7 @@ def build_app():
     """نسخة جديدة من الـ Application، عشان كل محاولة تبدأ نضيفة."""
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     app = Application.builder().token(token).post_init(post_init).build()
+    app.add_handler(TypeHandler(Update, require_store), group=-1)
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
     app.add_handler(CommandHandler("today", cmd_today))
@@ -3591,9 +3666,11 @@ def run_with_retry(build=None, run=None, sleep=None, max_attempts: int = 20) -> 
 
 
 def main() -> None:
-    asyncio.run(STORE.load())
-    if not STORE.remote:
-        log.warning("UPSTASH_REDIS_REST_URL/TOKEN مش متظبطين — البيانات هتضيع مع أي restart")
+    STORE.require_durable = True
+    try:
+        asyncio.run(STORE.load())
+    except StoreUnavailable:
+        log.error("Redis ledger unavailable; updates and saves are blocked until it loads")
 
     start_health_server()
     log.info("salary bot is running")
