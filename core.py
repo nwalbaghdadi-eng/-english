@@ -1027,9 +1027,38 @@ def today_cairo():
 
 
 def week_bounds(today: dt.date):
-    """الأسبوع من الأحد للسبت."""
-    start = today - dt.timedelta(days=(today.weekday() + 1) % 7)
-    return start, start + dt.timedelta(days=6)
+    """الأسبوع من السبت للخميس. الجمعة بتظهر لوحدها بعده."""
+    start = today - dt.timedelta(days=(today.weekday() - 5) % 7)
+    return start, start + dt.timedelta(days=5)
+
+
+def week_title(start, end):
+    return f"الأسبوع (السبت–الخميس) {start.day}/{start.month} – {end.day}/{end.month}"
+
+
+def week_summary(ledger, start, end):
+    friday = end + dt.timedelta(days=1)
+    base = range_summary(ledger, start, end, week_title(start, end))
+    if not ledger.get("days", {}).get(friday.isoformat(), {}).get("entries"):
+        return base + f"\n\nالجمعة {friday.day}/{friday.month}: مفيش بنود متسجلة."
+    return base + "\n\n" + range_summary(
+        ledger, friday, friday, f"الجمعة {friday.day}/{friday.month} (برا إجمالي الأسبوع)")
+
+
+def week_total_answer(ledger, today, metric):
+    start, end = week_bounds(today)
+    if metric not in ("spend", "income"):
+        return week_summary(ledger, start, end)
+    friday = end + dt.timedelta(days=1)
+    def value(t):
+        return t[EXPENSE] if metric == "spend" else t[INCOME] + t[BONUS]
+    label = "خرج" if metric == "spend" else "دخل"
+    total = value(range_totals(ledger, start, end))
+    result = f"{label} الأسبوع (السبت–الخميس): {money(total)} ج"
+    if ledger.get("days", {}).get(friday.isoformat(), {}).get("entries"):
+        friday_total = value(day_totals(ledger, friday.isoformat()))
+        result += f"\n{label} الجمعة (برا إجمالي الأسبوع): {money(friday_total)} ج"
+    return result
 
 
 def month_bounds(today: dt.date):
@@ -1155,10 +1184,8 @@ def parse_question(text: str, today):
 def answer_totals(ledger, q, today):
     """نص قصير بالأرقام على حسب السؤال."""
     if q["scope"] == "week":
-        start, end = week_bounds(today)
-        title = f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"
-        body = range_summary(ledger, start, end, title)
-    elif q["scope"] == "month":
+        return week_total_answer(ledger, today, q["metric"])
+    if q["scope"] == "month":
         start, end = month_bounds(today)
         body = range_summary(ledger, start, end, f"شهر {today.month}/{today.year}")
     else:
@@ -1169,9 +1196,9 @@ def answer_totals(ledger, q, today):
             return head
         return head + "\n\n" + day_summary(ledger, day.isoformat())
     if q["metric"] == "spend":
-        t = range_totals(ledger, *((week_bounds(today)) if q["scope"] == "week" else month_bounds(today)))
+        t = range_totals(ledger, *month_bounds(today))
         return f"خرج كله: {money(t[EXPENSE])} ج"
     if q["metric"] == "income":
-        t = range_totals(ledger, *((week_bounds(today)) if q["scope"] == "week" else month_bounds(today)))
+        t = range_totals(ledger, *month_bounds(today))
         return f"دخل كله: {money(t[INCOME] + t[BONUS])} ج"
     return body
