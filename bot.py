@@ -3621,39 +3621,99 @@ def is_errand_total_question(text: str) -> bool:
     return any(core.norm(w) in n for w in _ERRAND_TOTAL_WORDS)
 
 
+def errand_item_line(e) -> str:
+    """سطر بند جوه بيان المأمورية: الاسم اللي هو كتبه، والسعر."""
+    typ = e.get("type")
+    v = core.money(e.get("value"))
+    note = (e.get("note") or "").strip()
+    if typ == core.EXPENSE:
+        base = f"مأمورية {v} ج"
+    elif typ == core.BONUS:
+        base = f"بونص {v} ج"
+    elif typ == core.INCOME:
+        base = f"{note or 'دخل'} {v} ج"
+    elif typ == core.CUSTODY:
+        base = f"عهدة {v} ج"
+    else:
+        base = f"{core.LABELS.get(typ, 'بند')} {v} ج"
+    if typ == core.BONUS and core.is_pending(e):
+        return "• " + base + " ⏳ معلّق"
+    if note and typ != core.INCOME:
+        base += f" — {note}"
+    return "• " + base
+
+
 def errand_detail(ledger, day: str, eid: str) -> str:
-    """تفصيل مأمورية واحدة."""
+    """بيان مأمورية واحدة: كل بند بسعره، وكل رقم في الحساب مصدره ظاهر."""
     info = ledger.get("days", {}).get(day) or {}
     name = core.errand_name_of(info, eid) or "مأمورية"
     t = core.errand_totals(ledger, day, eid)
     d = dt.date.fromisoformat(day)
+    errands = core.day_errands(info)
+    entries = info.get("entries") or []
     lines = [f"🧾 حساب المأمورية: {name} — {core.fmt_day(d)}", ""]
-    items = [e for e in (info.get("entries") or [])
-             if core.entry_errand(e, info) == eid]
-    if items:
-        lines.append("البنود واحدة واحدة:")
-        lines += [core.entry_line(e) for e in items]
+
+    items = [e for e in entries if core.entry_errand(e, info) == eid]
+    received = [e for e in items
+                if not (e.get("type") == core.BONUS and core.is_pending(e))]
+    pending = [e for e in items
+               if e.get("type") == core.BONUS and core.is_pending(e)]
+    if received:
+        lines.append("البنود:")
+        lines += [errand_item_line(e) for e in received]
         lines.append("")
-    else:
-        lines.append("مفيش بنود متسجلة على المأمورية دي لسه.")
+
+    rides = [e for e in entries
+             if e.get("type") == core.EXPENSE
+             and (e.get("cat") or "") != "errand"
+             and (e.get("src") or "") == "transport"]
+    if t["transport"] and rides:
+        lines.append("مواصلات اليوم (محسوبة في الحساب):")
+        for e in rides:
+            desc = (e.get("note") or "").strip()
+            desc = desc.replace("مواصلات اليوم — ", "").replace("مواصلات اليوم", "").strip()
+            lines.append(f"• {core.money(e.get('value'))} ج" + (f" — {desc}" if desc else ""))
+        lines.append(f"مجموع المواصلات: {core.money(t['transport'])} ج")
         lines.append("")
-    lines.append(f"مصروف المأمورية: {core.money(t['expense'])} ج")
-    lines.append(f"مواصلات اليوم: {core.money(t['transport'])} ج (مش تابعة للمأمورية)")
-    lines.append(f"بونص: {core.money(t['bonus'])} ج")
-    if t.get("pending"):
-        lines.append(f"⏳ بونص معلّق: {core.money(t['pending'])} ج "
-                     "(موجود في الحساب، لسه مستلمتوش)")
-    lines.append(f"إكرامية: {core.money(t['gratuity'])} ج")
-    lines.append(f"بونص الوجبة: {core.money(t['meal'])} ج")
-    if t["custody"]:
-        lines.append(f"عهدة: {core.money(t['custody'])} ج (مش مصروف ولا دخل)")
+    elif len(errands) > 1:
+        lines.append("فيه أكتر من مأمورية النهاردة — مواصلات اليوم متحسبتش هنا.")
+        lines.append("")
+
     inn = t["bonus"] + t["gratuity"] + t["meal"]
     out = t["expense"] + t["transport"]
+    parts_in = []
+    if t["bonus"]:
+        parts_in.append(f"بونص {core.money(t['bonus'])}")
+    if t["gratuity"]:
+        parts_in.append(f"إكرامية {core.money(t['gratuity'])}")
+    if t["meal"]:
+        parts_in.append(f"بونص الوجبة {core.money(t['meal'])}")
+    parts_out = []
+    if t["expense"]:
+        parts_out.append(f"مأمورية {core.money(t['expense'])}")
+    if t["transport"]:
+        parts_out.append(f"مواصلات {core.money(t['transport'])}")
+
+    lines.append("الحساب:")
+    lines.append(f"اللي دخل: {core.money(inn)} ج"
+                 + (f" ({' + '.join(parts_in)})" if parts_in else ""))
+    lines.append(f"اللي خرج: {core.money(out)} ج"
+                 + (f" ({' + '.join(parts_out)})" if parts_out else ""))
     net = inn - out
-    lines.append("")
-    lines.append(f"اللي دخل: {core.money(inn)} ج")
-    lines.append(f"اللي خرج: {core.money(out)} ج")
     lines.append(f"الصافي: {'زيادة' if net >= 0 else 'ناقص'} {core.money(abs(net))} ج")
+    if t["custody"]:
+        lines.append(f"عهدة: {core.money(t['custody'])} ج (مش مصروف ولا دخل)")
+    if pending:
+        total_p = sum(float(e.get("value") or 0) for e in pending)
+        lines.append("")
+        lines.append(f"⏳ بونص معلّق: {core.money(total_p)} ج — "
+                     "مش داخل الحساب، لسه مستلمتوش")
+        if len(pending) > 1:
+            for e in pending:
+                lines.append(f"   • {core.money(e.get('value'))} ج")
+    if not items and not t["transport"] and not t["custody"]:
+        lines.append("")
+        lines.append("مفيش بنود متسجلة على المأمورية دي لسه.")
     return "\n".join(lines)
 
 
