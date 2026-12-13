@@ -89,6 +89,9 @@ def build_pdf(ledger: dict, year: int, month: int) -> bytes:
     lines.append(f"دخل كله: {core.money(totals[core.INCOME] + totals[core.BONUS])} ج")
     if totals[core.BONUS]:
         lines.append(f"بونص: {core.money(totals[core.BONUS])} ج")
+    if totals.get("pending_bonus"):
+        lines.append(f"بونص معلّق: {core.money(totals['pending_bonus'])} ج "
+                     f"({totals.get('pending_n')}) — مش داخل الدخل")
     if totals[core.DEDUCTION]:
         lines.append(f"خصم: {core.money(totals[core.DEDUCTION])} ج")
     if totals[core.LATENESS]:
