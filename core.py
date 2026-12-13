@@ -238,27 +238,37 @@ def desc_of(text: str) -> str:
 def parse_transport(text: str):
     """يقرا كلام المصروف ويرجع ليستة (وصف, مبلغ).
 
-    المبلغ بيتلاقى في أي مكان في الجملة: «60 ج حواواشي»، «حواواشي 60»،
-    «دفعت 60 في حواواشي» — والكلام الفاضل بيبقى وصف المصروف.
+    كل سطر توصيلة لوحده: الوصف اللي في نفس السطر هو وصفها، ومبيتكررش
+    على التوصيلة اللي بعده. والسطر اللي مفيهوش رقم سطر وصفي بيتخطى،
+    مش بيتلزق في وصف توصيلة تانية.
     """
     n = (text or "").translate(_AR_DIGITS)
     n = _TASHKEEL.sub("", n)
     if not n.strip():
         return []
-    matches = list(_TR_NUM.finditer(n))
     pairs = []
-    prev_end = 0
-    for i, m in enumerate(matches):
-        value = _to_float(m.group(1))
-        tail = n[m.end():m.end() + 8]
-        if re.match(r"\s*(الف|ألف)", tail):
-            value *= 1000
-        nxt = matches[i + 1].start() if i + 1 < len(matches) else len(n)
-        before = _clean_desc(n[prev_end:m.start()])
-        after = _clean_desc(n[m.end():nxt])
-        desc = before or after
-        pairs.append((desc or "مواصلات", value))
-        prev_end = m.end()
+    for line in [ln.strip() for ln in n.split("\n") if ln.strip()]:
+        matches = list(_TR_NUM.finditer(line))
+        if not matches:
+            continue
+        segs = []
+        prev = 0
+        for m in matches:
+            segs.append(line[prev:m.start()])
+            prev = m.end()
+        segs.append(line[prev:])
+        used = [False] * len(segs)
+        for i, m in enumerate(matches):
+            value = _to_float(m.group(1))
+            if re.match(r"\s*(الف|ألف)", line[m.end():m.end() + 8]):
+                value *= 1000
+            desc = _clean_desc(segs[i + 1])
+            if desc:
+                used[i + 1] = True
+            elif not used[i]:
+                desc = _clean_desc(segs[i])
+                used[i] = bool(desc)
+            pairs.append((desc or "مواصلات", value))
     return pairs
 
 
@@ -804,7 +814,19 @@ def day_summary(ledger, day: str) -> str:
         if t.get("exp_errand"):
             lines.append(f"منه مأمورية: {money(t['exp_errand'])} ج")
         if t.get("exp_work"):
-            lines.append(f"منه مواصلات اليوم: {money(t['exp_work'])} ج")
+            out_rides = sum(float(e.get("value") or 0) for e in exp
+                            if (e.get("cat") or "") == "work" and e.get("dir") == "out")
+            back_rides = sum(float(e.get("value") or 0) for e in exp
+                             if (e.get("cat") or "") == "work" and e.get("dir") == "back")
+            tail = ""
+            if out_rides or back_rides:
+                parts = []
+                if out_rides:
+                    parts.append(f"رايح {money(out_rides)}")
+                if back_rides:
+                    parts.append(f"مروح {money(back_rides)}")
+                tail = " (" + " + ".join(parts) + ")"
+            lines.append(f"منه مواصلات اليوم: {money(t['exp_work'])} ج{tail}")
         rest = t[EXPENSE] - (t.get("exp_errand") or 0.0) - (t.get("exp_work") or 0.0)
         if rest > 0.005:
             lines.append(f"منه باقي: {money(rest)} ج")
