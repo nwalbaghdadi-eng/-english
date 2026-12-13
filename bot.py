@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -1413,10 +1414,22 @@ def law_open() -> list:
             if it.get("state") == "open"]
 
 
+LAW_ORIGIN = "https://dashboard.render.com"
+
+
 def law_key() -> str:
-    """مفتاح الطلبات: مشتق من أسرار الخدمة، فمحدش يوصله من غير التوكن."""
-    raw = os.getenv("UPSTASH_REDIS_REST_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or ""
-    return hashlib.sha256(("law-answer|" + raw).encode()).hexdigest()[:32]
+    """مفتاح مسارات القانون: من LAW_KEY_SECRET بس. من غير السر ده المسارات مقفولة."""
+    secret = os.getenv("LAW_KEY_SECRET") or ""
+    if not secret:
+        return ""
+    return hashlib.sha256(("law-answer|" + secret).encode()).hexdigest()[:32]
+
+
+def law_key_ok(supplied: str) -> bool:
+    want = law_key()
+    if not want:
+        return False
+    return hmac.compare_digest(supplied or "", want)
 
 
 def tg_send(text: str) -> None:
@@ -1443,7 +1456,8 @@ def save_now() -> bool:
         return json.loads(resp.read().decode()).get("result") == "OK"
 
 
-def law_close(ident: str = "", question: str = "", answer: str = "") -> dict:
+def law_close(ident: str = "", question: str = "", answer: str = "",
+              dry: bool = False) -> dict:
     """يقفل سؤال قانون: يبعت الجواب لهيما، ويحوّل الحالة لـ answered بتوقيت."""
     answer = (answer or "").strip()
     if not answer:
@@ -1467,6 +1481,10 @@ def law_close(ident: str = "", question: str = "", answer: str = "") -> dict:
             return {"ok": True, "id": hit["id"], "state": "answered", "already": True,
                     "answered_at": hit.get("answered_at"), "sent": False}
         entry = hit
+    if dry:
+        return {"ok": True, "id": entry["id"], "matched": True, "dry_run": True,
+                "sent": False, "state": entry.get("state"),
+                "would_send": answer, "question": entry.get("text")}
     send = SEND["fn"] or tg_send
     try:
         send(answer)
@@ -2961,13 +2979,25 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", LAW_ORIGIN)
+        self.send_header("Access-Control-Allow-Headers", "X-Law-Key, Content-Type")
         self.end_headers()
         self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", LAW_ORIGIN)
+        self.send_header("Access-Control-Allow-Headers", "X-Law-Key, Content-Type")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_GET(self):
         path = (self.path or "").split("?")[0]
         if path == "/law/flags":
-            if self.headers.get("X-Law-Key", "") != law_key():
+            if not law_key():
+                return self._json(503, {"ok": False, "error": "law routes off: LAW_KEY_SECRET not set"})
+            if not law_key_ok(self.headers.get("X-Law-Key", "")):
                 return self._json(403, {"ok": False, "error": "bad key"})
             op = law_open()
             return self._json(200, {"ok": True, "open": len(op), "flags": op})
@@ -2983,7 +3013,9 @@ class HealthHandler(BaseHTTPRequestHandler):
         path = (self.path or "").split("?")[0]
         if path != "/law/answer":
             return self._json(404, {"ok": False, "error": "not found"})
-        if self.headers.get("X-Law-Key", "") != law_key():
+        if not law_key():
+            return self._json(503, {"ok": False, "error": "law routes off: LAW_KEY_SECRET not set"})
+        if not law_key_ok(self.headers.get("X-Law-Key", "")):
             return self._json(403, {"ok": False, "error": "bad key"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -2991,8 +3023,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return self._json(400, {"ok": False, "error": "bad json"})
         res = law_close(payload.get("id", ""), payload.get("question", ""),
-                        payload.get("answer", ""))
-        if res.get("ok"):
+                        payload.get("answer", ""), dry=bool(payload.get("dry_run")))
+        if res.get("ok") and not res.get("dry_run"):
             try:
                 res["saved"] = save_now()
             except Exception as exc:  # noqa: BLE001
