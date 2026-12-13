@@ -770,6 +770,90 @@ def bonus_confirm_markup(day: str, entry_id: str) -> InlineKeyboardMarkup:
     ])
 
 
+def _ride_line(e) -> str:
+    note = (e.get("note") or "").strip()
+    for pre in ("مواصلات اليوم — ", "مواصلات اليوم", "مواصلات"):
+        if note.startswith(pre):
+            note = note[len(pre):].strip()
+            break
+    note = note.strip(" —-")
+    v = core.money(e.get("value"))
+    return f"• {v} ج" + (f" — {note}" if note else "")
+
+
+def day_items_text(day: str) -> str:
+    """شاشة اليوم: كل اللي اتسجل فيه، بند بند، من غير ما يفتح شاشة تانية."""
+    info = STORE.data.get("days", {}).get(day) or {}
+    entries = info.get("entries") or []
+    d = dt.date.fromisoformat(day)
+    head = f"📅 {core.fmt_day(d)}"
+    nat = core.nature_label(STORE.data, day)
+    if nat:
+        head += f" — {nat}"
+    lines = [head, ""]
+    if not entries and not core.day_errands(info):
+        lines += ["مفيش حاجة متسجلة اليوم ده.", "", "ما البنود؟"]
+        return "\n".join(lines)
+
+    rides = [e for e in entries
+             if e.get("type") == core.EXPENSE and (e.get("cat") or "") == "work"]
+    out_r = [e for e in rides if e.get("dir") == "out"]
+    back_r = [e for e in rides if e.get("dir") == "back"]
+    plain_r = [e for e in rides if not e.get("dir")]
+    if out_r:
+        lines.append(f"مواصلات — رايح ({core.money(sum(float(e.get('value') or 0) for e in out_r))} ج):")
+        lines += [_ride_line(e) for e in out_r]
+        lines.append("")
+    if back_r:
+        lines.append(f"مواصلات — مروح ({core.money(sum(float(e.get('value') or 0) for e in back_r))} ج):")
+        lines += [_ride_line(e) for e in back_r]
+        lines.append("")
+    if plain_r:
+        lines.append(f"مواصلات اليوم ({core.money(sum(float(e.get('value') or 0) for e in plain_r))} ج):")
+        lines += [_ride_line(e) for e in plain_r]
+        lines.append("")
+
+    for er in core.day_errands(info):
+        items = [e for e in entries if core.entry_errand(e, info) == er["id"]]
+        lines.append(f"مأمورية {er['name']}:")
+        if items:
+            lines += [errand_item_line(e) for e in items]
+        else:
+            lines.append("• مفيش بنود لسه")
+        lines.append("")
+
+    other_exp = [e for e in entries
+                 if e.get("type") == core.EXPENSE
+                 and (e.get("cat") or "") not in ("work", "errand")]
+    if other_exp:
+        lines.append("مصروف تاني:")
+        lines += [core.entry_line(e) for e in other_exp]
+        lines.append("")
+
+    others = [e for e in entries
+              if e.get("type") not in (core.EXPENSE, core.ADVANCE, core.CUSTODY)]
+    if others:
+        lines.append("دخل وحاجات تانية:")
+        lines += [core.entry_line(e) for e in others]
+        lines.append("")
+
+    t = core.day_totals(STORE.data, day)
+    out_total = t[core.EXPENSE]
+    inn = t[core.INCOME] + t[core.BONUS]
+    lines.append(f"خرج كله: {core.money(out_total)} ج")
+    lines.append(f"دخل كله: {core.money(inn)} ج")
+    diff = inn - out_total
+    lines.append(f"الفرق: {'زيادة' if diff >= 0 else 'ناقص'} {core.money(abs(diff))} ج")
+    if t[core.ADVANCE]:
+        lines.append(f"سلفة: {core.money(t[core.ADVANCE])} ج (مش مصروف ولا دخل)")
+    if t[core.CUSTODY]:
+        lines.append(f"عهدة: {core.money(t[core.CUSTODY])} ج (مش مصروف ولا دخل)")
+    if t.get("pending_bonus"):
+        lines.append(f"⏳ بونص معلّق: {core.money(t['pending_bonus'])} ج ({t['pending_n']}) — مش داخل الدخل")
+    lines += ["", "ما البنود؟"]
+    return "\n".join(lines)
+
+
 def screen_text(screen) -> str:
     kind = (screen or {}).get("kind")
     day = (screen or {}).get("day") or core.today_cairo().isoformat()
@@ -818,6 +902,9 @@ def screen_text(screen) -> str:
     if kind == "nature":
         key = screen.get("key")
         path = screen.get("path") or []
+        if not path:
+            # شاشة اليوم: بنود اليوم نفسها، مش أزرار لوحدها
+            return day_items_text(day)
         node, _ = find_button(key, path) if path else (None, None)
         label = (node or NATURES.get(key) or {}).get("label", "")
         return f"{label} — ما البنود؟"
