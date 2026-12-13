@@ -178,6 +178,10 @@ def nature_submenu(day: str, key: str, path=None) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(sub_label(day, path + [sub["code"]], sub),
                                           callback_data=f"nats:{day}:{key}:{code_path}")])
     if not path:
+        # لو في بونص معلّق على اليوم، زراره يبان من أول شاشة بيدخلها
+        if core.pending_bonus_entries(STORE.data, day):
+            rows.append([InlineKeyboardButton(BTN_BONUS_PENDING,
+                                              callback_data=f"pb:{day}")])
         rows.append([InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")])
         rows.append([InlineKeyboardButton("🗑 حذف بيانات اليوم", callback_data=f"dyd:{day}")])
     return InlineKeyboardMarkup(rows)
@@ -189,8 +193,7 @@ def errand_rows(day: str) -> list:
     rows = [[InlineKeyboardButton(sub_label(day, ["errand", sub["code"]], sub),
                                   callback_data=f"nats:{day}:work:errand.{sub['code']}")]
             for sub in (node.get("subs") or [])]
-    if core.pending_bonus_entries(STORE.data, day):
-        rows.append([InlineKeyboardButton(BTN_BONUS_PENDING, callback_data=f"pb:{day}")])
+    rows.append([InlineKeyboardButton(BTN_BONUS_PENDING, callback_data=f"pb:{day}")])
     rows.append([InlineKeyboardButton("➕ إضافة مأمورية", callback_data=f"ern:{day}")])
     if core.day_errands(STORE.data.get("days", {}).get(day) or {}):
         rows.append([InlineKeyboardButton("🗑 حذف المأمورية", callback_data=f"erx:{day}")])
@@ -709,7 +712,8 @@ def bonus_pending_text(screen) -> str:
     if day and not (screen or {}).get("scope"):
         head += f" — {core.fmt_day(dt.date.fromisoformat(day))}"
     if not items:
-        return head + "\n\nمفيش بونص معلّق هنا."
+        return (head + "\n\nمفيش بونص معلّق دلوقتي — كل البونص اللي مسجل مستلم.\n"
+                "أي بونص تجيبه وتختار «⏳ معلّق» هيظهر هنا لحد ما تأكد استلامه.")
     lines = [head, ""]
     for d, e in items:
         lines.append(f"• {core.money(e.get('value'))} ج — "
@@ -765,7 +769,7 @@ def screen_text(screen) -> str:
     if kind == "entry":
         return "اختر: تأكيد، تعديل، حذف، أو رجوع."
     if kind == "errand_total":
-        return "حساب المأمورية."
+        return errand_total_answer(STORE.data, day, cur_errand(day))
     if kind == "day_delete":
         return day_delete_question(day)
     if kind == "entry_delete":
@@ -3620,9 +3624,21 @@ def errand_detail(ledger, day: str, eid: str) -> str:
     t = core.errand_totals(ledger, day, eid)
     d = dt.date.fromisoformat(day)
     lines = [f"🧾 حساب المأمورية: {name} — {core.fmt_day(d)}", ""]
+    items = [e for e in (info.get("entries") or [])
+             if core.entry_errand(e, info) == eid]
+    if items:
+        lines.append("البنود واحدة واحدة:")
+        lines += [core.entry_line(e) for e in items]
+        lines.append("")
+    else:
+        lines.append("مفيش بنود متسجلة على المأمورية دي لسه.")
+        lines.append("")
     lines.append(f"مصروف المأمورية: {core.money(t['expense'])} ج")
     lines.append(f"مواصلات اليوم: {core.money(t['transport'])} ج (مش تابعة للمأمورية)")
     lines.append(f"بونص: {core.money(t['bonus'])} ج")
+    if t.get("pending"):
+        lines.append(f"⏳ بونص معلّق: {core.money(t['pending'])} ج "
+                     "(موجود في الحساب، لسه مستلمتوش)")
     lines.append(f"إكرامية: {core.money(t['gratuity'])} ج")
     lines.append(f"بونص الوجبة: {core.money(t['meal'])} ج")
     if t["custody"]:
