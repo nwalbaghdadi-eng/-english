@@ -305,7 +305,7 @@ def scope_day(day: str) -> dict:
 def scope_week(today=None) -> dict:
     start, end = core.week_bounds(today or core.today_cairo())
     return {"kind": "week", "start": start.isoformat(), "end": end.isoformat(),
-            "title": f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}"}
+            "title": core.week_title(start, end)}
 
 
 def scope_month(today=None) -> dict:
@@ -360,6 +360,10 @@ def scope_summary_text(scope) -> str:
     if kind in ("week", "month"):
         start = dt.date.fromisoformat(scope["start"])
         end = dt.date.fromisoformat(scope["end"])
+        if kind == "week":
+            # Stored navigation from an older build can still carry old week boundaries.
+            start, end = core.week_bounds(start)
+            return core.week_summary(STORE.data, start, end)
         return core.range_summary(STORE.data, start, end, scope.get("title") or "")
     return "مفيش ملخص."
 
@@ -3987,15 +3991,7 @@ def parse_question(text, today):
 
 def answer_totals(ledger, q, today):
     if q["scope"] == "week":
-        start, end = core.week_bounds(today)
-        if q["metric"] == "spend":
-            t = core.range_totals(ledger, start, end)
-            return f"خرج الأسبوع: {core.money(t[core.EXPENSE])} ج"
-        if q["metric"] == "income":
-            t = core.range_totals(ledger, start, end)
-            return f"دخل الأسبوع: {core.money(t[core.INCOME] + t[core.BONUS])} ج"
-        return core.range_summary(ledger, start, end,
-                                  f"الأسبوع {start.day}/{start.month} — {end.day}/{end.month}")
+        return core.week_total_answer(ledger, today, q["metric"])
     if q["scope"] == "month":
         start, end = core.month_bounds(today)
         if q["metric"] == "spend":
