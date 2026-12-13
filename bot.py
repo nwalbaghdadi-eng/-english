@@ -82,7 +82,10 @@ def menu(today=None) -> ReplyKeyboardMarkup:
 # بتتحط هنا كأزرار فرعية من غير أي تعديل في باقي الكود.
 NATURES = {
     "work":   {"label": "يوم عمل",  "subs": [
-        {"label": "مواصلات",    "code": "transport",  "action": "transport"},
+        {"label": "مواصلات — رايح", "code": "transport_out", "action": "transport",
+         "dir": "out", "note": "رايح الشغل"},
+        {"label": "مواصلات — مروح", "code": "transport_back", "action": "transport",
+         "dir": "back", "note": "مروح البيت"},
         {"label": "مأمورية", "code": "errand", "action": "errand", "subs": [
             {"label": "مصروف المأمورية", "code": "errand_cost", "action": "transport",
              "note": "مصروف المأمورية"},
@@ -2139,12 +2142,13 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
                       "مثال: 60 ج حواواشي."))
             return True
         now = dt.datetime.now().isoformat(timespec="seconds")
-        is_transport = (pending.get("note") or "مواصلات") == "مواصلات"
+        is_transport = bool(pending.get("transport", True))
         cat = "work" if is_transport else "errand"
         dups = []
         fresh_pairs = []
         for d, v in pairs:
-            hit = existing_match(day, core.EXPENSE, v, d, cat)
+            hit = existing_match(day, core.EXPENSE, v, d, cat,
+                                 pending.get("dir") if cat == "work" else None)
             if hit:
                 dups.append(hit)
             else:
@@ -2166,6 +2170,7 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
             "note": d[:120],
             "src": pending.get("src") or "",
             "errand": (cur_errand(day) if cat == "errand" else ""),
+            "dir": (pending.get("dir") or "") if cat == "work" else "",
             "at": now,
         } for d, v in pairs]
         core.add_entries(STORE.data, day, entries)
@@ -2177,7 +2182,10 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         if dups:
             body = "\n".join(dup_text(x) for x in dups) + "\n\n" + body
         if is_transport:
-            text = f"{body}\n\nعدد التوصيلات: {len(entries)}\nالإجمالي: {core.money(total)} ج"
+            dname = {"out": "رايح", "back": "مروح"}.get(pending.get("dir") or "", "")
+            head = f"✅ مواصلات — {dname}\n" if dname else ""
+            text = (f"{head}{body}\n\nعدد التوصيلات: {len(entries)}\n"
+                    f"الإجمالي: {core.money(total)} ج")
         elif len(entries) == 1:
             text = (f"✅ مصروف المأمورية: {core.money(total)} ج — {entries[0]['note']}"
                     if entries[0]["note"] else f"✅ مصروف المأمورية: {core.money(total)} ج")
@@ -3013,17 +3021,19 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             core.set_nature(STORE.data, day, key)
             st["pending"] = {"kind": "transport", "day": day,
                              "note": sub.get("note") or "مواصلات",
+                             "dir": sub.get("dir") or "",
+                             "transport": sub.get("dir") is not None,
                              "src": ".".join(codes)}
             mark_inner(uid)
             await STORE.save()
-            label = sub.get("note") or "مواصلات"
-            await query.message.reply_text(
-                ("مصروف مواصلات يوم العمل.\n"
-                 "اكتب المبلغ مرة واحدة، أو اكتب كل توصيلة وتكلفتها."
-                 if label == "مواصلات"
-                 else f"{label}.\n"
-                      "اكتب المبلغ ووصف المصروف، مثال: 60 ج حواواشي.")
-            )
+            label = sub.get("label") or "مواصلات"
+            if sub.get("dir"):
+                await query.message.reply_text(
+                    f"{label}: اكتب المبلغ، أو اكتب كل توصيلة وتكلفتها في سطر.")
+            else:
+                await query.message.reply_text(
+                    f"{sub.get('note') or 'مواصلات'}.\n"
+                    "اكتب المبلغ ووصف المصروف، مثال: 60 ج حواواشي.")
             return
         core.set_nature(STORE.data, day, key, code)
         await STORE.save()
@@ -3584,8 +3594,9 @@ def free_entry(day: str, text: str):
 _ERRAND_TOTAL_WORDS = ("مجموع", "حساب", "صرفت", "تكلفه", "تكلفة", "اجمالي", "إجمالي")
 
 
-def existing_match(day: str, typ: str, value: float, note: str = "", cat: str = None):
-    """نفس البند بنفس المبلغ على نفس اليوم؟ (نوع + مبلغ + وصف)"""
+def existing_match(day: str, typ: str, value: float, note: str = "", cat: str = None,
+                   dirn: str = None):
+    """نفس البند بنفس المبلغ على نفس اليوم؟ (نوع + مبلغ + وصف + اتجاه)"""
     n = core.norm(note or "")
     for e in STORE.data.get("days", {}).get(day, {}).get("entries") or []:
         if e.get("type") != typ:
@@ -3596,6 +3607,8 @@ def existing_match(day: str, typ: str, value: float, note: str = "", cat: str = 
         except (TypeError, ValueError):
             continue
         if cat is not None and (e.get("cat") or "") != (cat or ""):
+            continue
+        if dirn is not None and (e.get("dir") or "") != dirn:
             continue
         if n and core.norm(e.get("note") or "") != n:
             continue
@@ -3666,7 +3679,7 @@ def errand_detail(ledger, day: str, eid: str) -> str:
     rides = [e for e in entries
              if e.get("type") == core.EXPENSE
              and (e.get("cat") or "") != "errand"
-             and (e.get("src") or "") == "transport"]
+             and (e.get("src") or "").startswith("transport")]
     if t["transport"] and rides:
         lines.append("مواصلات اليوم (محسوبة في الحساب):")
         for e in rides:
