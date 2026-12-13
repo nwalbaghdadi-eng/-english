@@ -2443,6 +2443,23 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(welcome_text(), reply_markup=menu())
 
 
+_STATEMENT_HEADING = re.compile(
+    r"(?m)^[^\w\n]*[ \t]*(?:حساب المأمورية\s*:|البنود\s*:|الحساب\s*:|"
+    r"اللي (?:دخل|خرج)\s*:|مجموع المواصلات\s*:|مواصلات (?:اليوم\b|[—–-]))"
+)
+_STATEMENT_BULLET = re.compile(r"(?m)^[ \t]*[•●▪-][ \t]*[^\n]*\d[^\n]*")
+_STATEMENT_RIDE = re.compile(
+    r"(?m)^[ \t]*[•●▪-][ \t]*[\d.,٫]+[ \t]+ج[ \t]*[—–-]"
+)
+_FRACTION_FRAGMENT = re.compile(r"(?m)^[ \t]*(?:[•●▪–—-][ \t]*)?[.,٫]\d")
+
+
+def pasted_statement(text: str) -> bool:
+    # Match both a whole report and ride lines copied without their heading.
+    return bool(_STATEMENT_RIDE.search(text) or
+                (_STATEMENT_HEADING.search(text) and _STATEMENT_BULLET.search(text)))
+
+
 async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
@@ -2450,6 +2467,14 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     text = (update.effective_message.text or "").strip()
     if not text:
+        return
+    if _FRACTION_FRAGMENT.search(text):
+        await update.effective_message.reply_text(
+            "المبلغ ناقص. اكتب الرقم كامل زي 0.5 أو 11.5. مسجلتش حاجة.")
+        return
+    if pasted_statement(text):
+        await update.effective_message.reply_text(
+            "ده بيان متنسخ من البوت. مسجلتش منه حاجة. لو عايز تضيف توصيلة، اكتب مبلغها ووصفها.")
         return
 
     if text in (BTN_LOG, "سجل"):
@@ -3843,13 +3868,18 @@ def errand_detail(ledger, day: str, eid: str) -> str:
     rides = [e for e in entries
              if e.get("type") == core.EXPENSE
              and (e.get("cat") or "") != "errand"
-             and (e.get("src") or "").startswith("transport")]
+             and (e.get("cat") == "work" or (e.get("src") or "").startswith("transport"))]
     if t["transport"] and rides:
         lines.append("مواصلات اليوم (محسوبة في الحساب):")
-        for e in rides:
-            desc = (e.get("note") or "").strip()
-            desc = desc.replace("مواصلات اليوم — ", "").replace("مواصلات اليوم", "").strip()
-            lines.append(f"• {core.money(e.get('value'))} ج" + (f" — {desc}" if desc else ""))
+        for direction, label in (("out", "مواصلات — رايح"),
+                                 ("back", "مواصلات — مروح"),
+                                 ("", "قديمة من غير اتجاه")):
+            group = [e for e in rides if
+                     (e.get("dir") if e.get("dir") in ("out", "back") else "") == direction]
+            if group:
+                subtotal = sum(float(e.get("value") or 0) for e in group)
+                lines.append(f"{label} ({core.money(subtotal)} ج):")
+                lines += [_ride_line(e) for e in group]
         lines.append(f"مجموع المواصلات: {core.money(t['transport'])} ج")
         lines.append("")
     elif len(errands) > 1:
