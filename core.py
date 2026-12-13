@@ -556,9 +556,15 @@ def day_totals(ledger, day: str):
     t["exp_work"] = 0.0
     t["exp_errand"] = 0.0
     t["exp_other"] = 0.0
+    t["pending_bonus"] = 0.0
+    t["pending_n"] = 0
     for e in ledger.get("days", {}).get(day, {}).get("entries", []):
         typ = e["type"]
         v = float(e.get("value") or 0)
+        if typ == BONUS and is_pending(e):
+            t["pending_bonus"] += v
+            t["pending_n"] += 1
+            continue
         t[typ] = t.get(typ, 0.0) + v
         if typ == EXPENSE:
             t["exp_" + (e.get("cat") or "other")] += v
@@ -568,6 +574,8 @@ def day_totals(ledger, day: str):
 def range_totals(ledger, start: dt.date, end: dt.date):
     t = {k: 0.0 for k in LABELS}
     t["exp_home"] = t["exp_work"] = t["exp_errand"] = t["exp_other"] = 0.0
+    t["pending_bonus"] = 0.0
+    t["pending_n"] = 0
     for day, info in ledger.get("days", {}).items():
         try:
             d = dt.date.fromisoformat(day)
@@ -647,11 +655,31 @@ def entry_errand(e, info) -> str:
     return ""
 
 
+def is_pending(e) -> bool:
+    """بونص اتسجل معلّق: موجود في الحساب، بس لسه مش مستلم."""
+    return (e or {}).get("state") == "pending"
+
+
+def pending_bonus_entries(ledger, day: str) -> list:
+    info = ledger.get("days", {}).get(day) or {}
+    return [e for e in (info.get("entries") or [])
+            if e.get("type") == BONUS and is_pending(e)]
+
+
+def pending_bonus_range(ledger, start: dt.date, end: dt.date) -> list:
+    out = []
+    d = start
+    while d <= end:
+        out += pending_bonus_entries(ledger, d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
 def errand_totals(ledger, day: str, eid: str) -> dict:
     """حساب مأمورية واحدة: مصروفها، مواصلاتها، بونصها، إكراميتها، وجبتها، عهدتها."""
     info = ledger.get("days", {}).get(day) or {}
     t = {"expense": 0.0, "transport": 0.0, "bonus": 0.0,
-         "gratuity": 0.0, "meal": 0.0, "custody": 0.0}
+         "gratuity": 0.0, "meal": 0.0, "custody": 0.0, "pending": 0.0}
     errands = day_errands(info)
     for e in info.get("entries") or []:
         typ = e.get("type")
@@ -670,7 +698,10 @@ def errand_totals(ledger, day: str, eid: str) -> dict:
         if src == "errand.errand_cost" or (typ == EXPENSE and (e.get("cat") or "") == "errand"):
             t["expense"] += val
         elif src == "errand.bonus" or typ == BONUS:
-            t["bonus"] += val
+            if is_pending(e):
+                t["pending"] += val
+            else:
+                t["bonus"] += val
         elif src == "errand.gratuity" or (typ == INCOME and "اكراميه" in norm(note)):
             t["gratuity"] += val
         elif src == "errand.meal_bonus" or (typ == INCOME and "وجبه" in norm(note)):
@@ -712,7 +743,10 @@ def entry_line(e) -> str:
             return f"• مواصلات اليوم {money(v)} ج"
         return f"• {cat} {money(v)} ج" + (f" — {note}" if note else "")
     if typ in (INCOME, BONUS, DEDUCTION, ADVANCE, CUSTODY):
-        return f"• {LABELS[typ]} {money(v)} ج" + (f" — {note}" if note else "")
+        tail = f" — {note}" if note else ""
+        if typ == BONUS and is_pending(e):
+            tail += " ⏳ معلّق"
+        return f"• {LABELS[typ]} {money(v)} ج" + tail
     if typ in (LATENESS, PERMISSION):
         return f"• {LABELS[typ]} {dur(v)}" + (f" — {note}" if note else "")
     if typ == OVERTIME:
@@ -752,6 +786,8 @@ def day_summary(ledger, day: str) -> str:
                 f"مواصلات {money(t_er['transport'])} ج، "
                 f"دخل {money(t_er['bonus'] + t_er['gratuity'] + t_er['meal'])} ج، "
                 f"الصافي {'زيادة' if net >= 0 else 'ناقص'} {money(abs(net))} ج")
+            if t_er.get("pending"):
+                lines.append(f"  ⏳ معلّق: {money(t_er['pending'])} ج (لسه مستلمتوش)")
         left = unattributed_transport(ledger, day)
         if left:
             lines.append(f"• مواصلات مش منسوبة لمأمورية: {money(left)} ج")
@@ -786,6 +822,9 @@ def day_summary(ledger, day: str) -> str:
     inn = t[INCOME] + t[BONUS]
     if inn:
         lines.append(f"دخل كله: {money(inn)} ج")
+    if t.get("pending_bonus"):
+        lines.append(f"⏳ بونص معلّق: {money(t['pending_bonus'])} ج "
+                     f"({t['pending_n']}) — مش داخل الدخل ولا اللي في إيدك")
     diff = inn - t[EXPENSE]
     if diff >= 0:
         lines.append(f"الفرق: زيادة {money(diff)} ج")
@@ -823,6 +862,9 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
         lines.append(f"دخل: {money(t[INCOME])} ج")
     if t[BONUS]:
         lines.append(f"بونص: {money(t[BONUS])} ج")
+    if t.get("pending_bonus"):
+        lines.append(f"⏳ بونص معلّق: {money(t['pending_bonus'])} ج "
+                     f"({t['pending_n']}) — مش داخل الدخل")
     if t[DEDUCTION]:
         lines.append(f"خصم: {money(t[DEDUCTION])} ج")
     if t[LATENESS]:
@@ -931,6 +973,10 @@ def pay_summary(ledger, year: int, month: int) -> str:
     if t[DEDUCTION]:
         lines.append(f"خصومات: -{money(t[DEDUCTION])} ج")
         total -= t[DEDUCTION]
+    if t.get("pending_bonus"):
+        lines.append("")
+        lines.append(f"⏳ بونص معلّق: {money(t['pending_bonus'])} ج "
+                     f"({t['pending_n']}) — مش داخل الصافي لحد ما تأكد استلامه")
     lines.append("")
     lines.append(f"الصافي المتوقع: {money(total)} ج")
     if missing:
