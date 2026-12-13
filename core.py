@@ -1027,8 +1027,8 @@ def today_cairo():
 
 
 def week_bounds(today: dt.date):
-    """الأسبوع من السبت للجمعة."""
-    start = today - dt.timedelta(days=(today.weekday() - 5) % 7)
+    """الأسبوع من الأحد للسبت."""
+    start = today - dt.timedelta(days=(today.weekday() + 1) % 7)
     return start, start + dt.timedelta(days=6)
 
 
