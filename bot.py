@@ -3920,8 +3920,10 @@ def errand_detail(ledger, day: str, eid: str) -> str:
     if pending:
         total_p = sum(float(e.get("value") or 0) for e in pending)
         lines.append("")
-        lines.append(f"⏳ بونص معلّق: {core.money(total_p)} ج — "
-                     "مش داخل الحساب، لسه مستلمتوش")
+        pending_label = f"⏳ بونص المأمورية {core.money(total_p)} ج لسه معلّق"
+        if any((e.get("src") or "") == "errand.meal_bonus" for e in received):
+            pending_label += "، وده غير بونص الوجبة"
+        lines.append(pending_label + "، ومش داخل في الدخل ولا الصافي.")
         if len(pending) > 1:
             for e in pending:
                 lines.append(f"   • {core.money(e.get('value'))} ج")
