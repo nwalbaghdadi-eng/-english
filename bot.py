@@ -1505,6 +1505,71 @@ def law_close(ident: str = "", question: str = "", answer: str = "",
             "answered_at": entry["answered_at"], "sent": True, "already": False}
 
 
+LAWOUT_KEY = "salary:lawout:v1"
+
+
+def _redis(args) -> dict:
+    payload = json.dumps(args, ensure_ascii=False).encode()
+    req = urllib.request.Request(
+        STORE.url, data=payload,
+        headers={"Authorization": f"Bearer {STORE.token}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.loads(resp.read().decode())
+
+
+def lawout_pull() -> list:
+    """الجوابات المستنية في المخزن — من غير أي مفتاح ولا سر في رسالة."""
+    if not STORE.remote:
+        return []
+    raw = _redis(["GET", LAWOUT_KEY]).get("result")
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return []
+    return items if isinstance(items, list) else []
+
+
+def lawout_clear() -> None:
+    if STORE.remote:
+        _redis(["SET", LAWOUT_KEY, "[]"])
+
+
+async def lawout_once() -> int:
+    """دورة واحدة: يقرا الطلبات، يبعت الجواب، يقفل السؤال، ويفضي الطابور."""
+    items = await asyncio.to_thread(lawout_pull)
+    done = 0
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        if it.get("dry_run"):
+            diag_add("lawout_dry",
+                     text=(it.get("question") or it.get("id") or "")[:200],
+                     out=[(it.get("answer") or "")[:100]])
+            done += 1
+            continue
+        res = await asyncio.to_thread(
+            law_close, it.get("id", ""), it.get("question", ""), it.get("answer", ""))
+        diag_add("lawout", law_id=res.get("id"), ok=res.get("ok"),
+                 err=res.get("error"), sent=res.get("sent"))
+        done += 1
+    if items:
+        await STORE.save()
+        await asyncio.to_thread(lawout_clear)
+    return done
+
+
+async def lawout_loop() -> None:
+    while True:
+        try:
+            await lawout_once()
+        except Exception:  # noqa: BLE001
+            log.exception("lawout loop")
+        await asyncio.sleep(15)
+
+
 async def send_law(update, uid: int, key: str, text: str = "") -> None:
     """يطلع الجواب من الجدول، ولو الرقم محتاج مراجعة يحوّل لسؤال."""
     if key in FACTS and facts_answer(key) is None:
@@ -3173,6 +3238,11 @@ def start_health_server() -> None:
 
 async def post_init(app: Application) -> None:
     install_diag()
+    try:
+        asyncio.create_task(lawout_loop())
+        log.info("lawout loop started")
+    except Exception:  # noqa: BLE001
+        log.exception("lawout loop not started")
     await app.bot.set_my_commands([
         BotCommand("start", "ابدأ"),
         BotCommand("today", "اليوم"),
