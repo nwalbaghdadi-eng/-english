@@ -59,6 +59,9 @@ import core
 import pdfmake
 
 logging.basicConfig(format="%(asctime)s [%(levelname)s] %(name)s: %(message)s", level=logging.INFO)
+# Telegram bot tokens are embedded in request URLs. Never log those URLs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("salary")
 
 OWNER_ID = int(os.getenv("OWNER_ID", "8211631693"))
@@ -3589,6 +3592,10 @@ async def on_error(update, context) -> None:
         return
     if "Conflict" in type(err).__name__:
         POLL_CONFLICT["hit"] = True
+        # Normal during a Render handover. No data update arrived from Telegram.
+        # Don't race the instance shutting down just to persist a diagnostics line.
+        log.warning("Telegram polling overlap; skipping ledger write")
+        return
     tb = ""
     try:
         import traceback as _tb
