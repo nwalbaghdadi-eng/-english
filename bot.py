@@ -714,10 +714,14 @@ def bonus_pending_text(screen) -> str:
     if not items:
         return (head + "\n\nمفيش بونص معلّق دلوقتي — كل البونص اللي مسجل مستلم.\n"
                 "أي بونص تجيبه وتختار «⏳ معلّق» هيظهر هنا لحد ما تأكد استلامه.")
+    single = bool(day) and not (screen or {}).get("scope")
     lines = [head, ""]
     for d, e in items:
-        lines.append(f"• {core.money(e.get('value'))} ج — "
-                     f"{core.fmt_day(dt.date.fromisoformat(d))}")
+        if single:
+            lines.append(f"• {core.money(e.get('value'))} ج")
+        else:
+            lines.append(f"• {core.money(e.get('value'))} ج — "
+                         f"{core.fmt_day(dt.date.fromisoformat(d))}")
     lines.append("")
     lines.append("اختار اللي استلمته:")
     return "\n".join(lines)
