@@ -874,8 +874,8 @@ def range_summary(ledger, start: dt.date, end: dt.date, title: str) -> str:
         out = dt_[EXPENSE]
         inn = dt_[INCOME] + dt_[BONUS]
         lines.append(f"• {fmt_day(d)}: خرج {money(out)} / دخل {money(inn)}")
-        if itemized:
-            for e in (ledger.get("days", {}).get(d.isoformat(), {}).get("entries") or []):
+        for e in (ledger.get("days", {}).get(d.isoformat(), {}).get("entries") or []):
+            if itemized or e.get("src") in ("expense_button", "named_cash"):
                 lines.append("   " + entry_line(e))
         if dt_.get("pending_bonus"):
             lines.append(f"   ⏳ معلّق: {money(dt_['pending_bonus'])} ج")

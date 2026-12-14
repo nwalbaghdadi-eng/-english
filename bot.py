@@ -72,11 +72,13 @@ BTN_PICK = "🗓 اختر يوم"
 BTN_SUMMARY = "📊 ملخص"
 BTN_SETTINGS = "⚙️ الإعدادات"
 BTN_LAW = "⚖️ قانون العمل"
+BTN_EXPENSE = "مصاريف 💸"
 
 def menu(today=None) -> ReplyKeyboardMarkup:
     """الصف الرئيسي: سجل / اختار يوم / ملخص / الإعدادات / قانون العمل."""
     return ReplyKeyboardMarkup(
-        [[KeyboardButton(BTN_LOG), KeyboardButton(BTN_PICK), KeyboardButton(BTN_SUMMARY)],
+        [[KeyboardButton(BTN_LOG), KeyboardButton(BTN_EXPENSE), KeyboardButton(BTN_PICK)],
+         [KeyboardButton(BTN_SUMMARY)],
          [KeyboardButton(BTN_SETTINGS), KeyboardButton(BTN_LAW)]],
         resize_keyboard=True,
     )
@@ -622,8 +624,9 @@ def main_inline() -> InlineKeyboardMarkup:
     """القائمة الرئيسية كأزرار جوه الشات."""
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("سجل", callback_data="main:log"),
-         InlineKeyboardButton("اختر يوم", callback_data="main:pick"),
-         InlineKeyboardButton("ملخص", callback_data="main:summary")],
+         InlineKeyboardButton(BTN_EXPENSE, callback_data="main:expense"),
+         InlineKeyboardButton("اختر يوم", callback_data="main:pick")],
+        [InlineKeyboardButton("ملخص", callback_data="main:summary")],
         [InlineKeyboardButton("الإعدادات", callback_data="main:settings"),
          InlineKeyboardButton("قانون العمل", callback_data="main:law")],
     ])
@@ -2019,6 +2022,31 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         )
         return True
 
+    if kind == "expense_button":
+        raw = text.translate(core._AR_DIGITS).replace("٫", ".").strip()
+        match = re.fullmatch(r"(\d+(?:[.,]\d+)?)(?:\s+(.+))?", raw)
+        if not match or not 0 < (amount := core._to_float(match[1])) < float("inf"):
+            await update.effective_message.reply_text("اكتب مبلغ المصروف، زي 25 أو 25 أكل.")
+            return True
+        day = pending["day"]
+        note = core.clean_note(re.sub(r"^(?:جنيه|ج)(?:\s+|$)", "", match[2] or ""))
+        category = core._expense_cat(note)
+        hit = existing_match(day, core.EXPENSE, amount, note, category)
+        st.pop("pending", None)
+        if hit:
+            await STORE.save()
+            await update.effective_message.reply_text(dup_text(hit), reply_markup=saved_markup(day, uid))
+            return True
+        entry = {"id": "e-" + os.urandom(4).hex(), "type": core.EXPENSE,
+                 "cat": category, "value": amount, "unit": "money", "note": note,
+                 "src": "expense_button", "at": dt.datetime.now().isoformat(timespec="seconds")}
+        core.add_entries(STORE.data, day, [entry])
+        st["last_item"] = {"kind": "entry", "day": day}
+        await STORE.save()
+        await update.effective_message.reply_text(
+            entries_saved_text(dt.date.fromisoformat(day), [entry]), reply_markup=saved_markup(day, uid))
+        return True
+
     if kind == "amount":
         val = core.find_value(text, pending.get("type", core.EXPENSE))[0]
         if val is None:
@@ -2400,6 +2428,22 @@ async def cmd_log(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await render_screen(update.effective_message, uid, {"kind": "day_types", "day": key_day}, text=head)
 
 
+async def cmd_expense(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not owner_only(update):
+        await deny(update)
+        return
+    uid = update.effective_user.id
+    day = selected_day(STORE.data, uid)
+    reset_nav(uid)
+    st = state_of(STORE.data, uid)
+    st["pending"] = {"kind": "expense_button", "day": day.isoformat()}
+    await STORE.save()
+    await update.effective_message.reply_text(
+        f"مصاريف {core.fmt_day(day)}. اكتب المبلغ، ولو حابب اكتب كان لإيه. مثال: 25 أكل.",
+        reply_markup=InlineKeyboardMarkup([[
+            InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day.isoformat()}")]]))
+
+
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not owner_only(update):
         await deny(update)
@@ -2484,6 +2528,9 @@ async def _on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "ده بيان متنسخ من البوت. مسجلتش منه حاجة. لو عايز تضيف توصيلة، اكتب مبلغها ووصفها.")
         return
 
+    if text == BTN_EXPENSE:
+        await cmd_expense(update, context)
+        return
     if text in (BTN_LOG, "سجل"):
         await cmd_log(update, context)
         return
@@ -2618,6 +2665,8 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if data.startswith("d:"):
         day = data.split(":", 1)[1]
         st = state_of(STORE.data, uid)
+        if (st.get("pending") or {}).get("kind") == "expense_button":
+            st.pop("pending", None)
         st["selected_day"] = day
         info = STORE.data.get("days", {}).get(day) or {}
         key = info.get("nature")
@@ -2648,7 +2697,7 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         what = data.split(":", 1)[1]
         reset_nav(uid)
         handler = {"log": cmd_log, "pick": cmd_pick, "summary": cmd_summary,
-                   "settings": cmd_settings, "law": cmd_law}.get(what)
+                   "settings": cmd_settings, "law": cmd_law, "expense": cmd_expense}.get(what)
         if handler:
             await handler(update, context)
         return
@@ -3760,6 +3809,19 @@ def free_kind(text: str) -> str:
 def free_entry(day: str, text: str):
     """بيبني بند من جملة حرة: (entry, kind) أو (None, "") لو مش واضح."""
     kind = free_kind(text)
+    # A cash verb followed by an amount names a transaction, not hours or a
+    # menu label mentioned later in its description.
+    plain = re.fullmatch(r"(صرفت|دفعت|اشتريت|قبضت|استلمت|كسبت)\s+(\d+(?:[.,٫]\d+)?)(?:\s+([^\n]+))?", text.strip())
+    if plain and kind in ("", "transport", "overtime"):
+        verb, number, note = plain.groups()
+        typ = core.EXPENSE if verb in ("صرفت", "دفعت", "اشتريت") else core.INCOME
+        note = (note or "").strip()
+        value = core._to_float(number.translate(core._AR_DIGITS).replace("٫", "."))
+        if 0 < value < float("inf") and not core.day_hint(text, core.today_cairo()):
+            return {"id": "e-" + os.urandom(4).hex(), "type": typ,
+                    "cat": core._expense_cat(note) if typ == core.EXPENSE else None,
+                    "value": value, "unit": "money", "note": note,
+                    "src": "named_cash", "at": dt.datetime.now().isoformat(timespec="seconds")}, ""
     if not kind:
         return None, ""
     typ_key, label, src = _FREE_KIND[kind]
