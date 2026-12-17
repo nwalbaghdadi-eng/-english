@@ -2023,28 +2023,61 @@ async def handle_pending(update: Update, uid: int, text: str) -> bool:
         return True
 
     if kind == "expense_button":
-        raw = text.translate(core._AR_DIGITS).replace("٫", ".").strip()
-        match = re.fullmatch(r"(\d+(?:[.,]\d+)?)(?:\s+(.+))?", raw)
-        if not match or not 0 < (amount := core._to_float(match[1])) < float("inf"):
-            await update.effective_message.reply_text("اكتب مبلغ المصروف، زي 25 أو 25 أكل.")
-            return True
         day = pending["day"]
-        note = core.clean_note(re.sub(r"^(?:جنيه|ج)(?:\s+|$)", "", match[2] or ""))
-        category = core._expense_cat(note)
-        hit = existing_match(day, core.EXPENSE, amount, note, category)
-        st.pop("pending", None)
-        if hit:
-            await STORE.save()
-            await update.effective_message.reply_text(dup_text(hit), reply_markup=saved_markup(day, uid))
+        parsed: list[tuple[float, str]] = []
+        bad: list[str] = []
+        for line in (text or "").splitlines():
+            ln = line.strip()
+            if not ln:
+                continue
+            raw = ln.translate(core._AR_DIGITS).replace("٫", ".").strip()
+            match = re.fullmatch(r"(\d+(?:[.,]\d+)?)(?:\s+(.+))?", raw)
+            amount = core._to_float(match[1]) if match else None
+            if not match or not amount or not 0 < amount < float("inf"):
+                bad.append(ln)
+                continue
+            note = core.clean_note(re.sub(r"^(?:جنيه|ج)(?:\s+|$)", "", match[2] or ""))
+            parsed.append((amount, note))
+        # سطر واحد مش مفهوم = مفيش أي حاجة بتتسجل، وبنقول له يعمل إيه بدل ما نعيد نفس السؤال
+        if bad or not parsed:
+            shown = (bad or [(text or "").strip()])[0][:40]
+            await update.effective_message.reply_text(
+                f"مش عارف أقرا السطر ده: «{shown}»\n"
+                "اكتب كل مصروف في سطر لوحده، بالشكل ده: 25 أو 25 أكل.\n"
+                "مسجلتش حاجة.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")]]))
             return True
-        entry = {"id": "e-" + os.urandom(4).hex(), "type": core.EXPENSE,
-                 "cat": category, "value": amount, "unit": "money", "note": note,
-                 "src": "expense_button", "at": dt.datetime.now().isoformat(timespec="seconds")}
-        core.add_entries(STORE.data, day, [entry])
-        st["last_item"] = {"kind": "entry", "day": day}
+        entries = []
+        dups = []
+        seen = set()
+        for amount, note in parsed:
+            category = core._expense_cat(note)
+            mark = (round(amount, 2), core.norm(note), category)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            hit = existing_match(day, core.EXPENSE, amount, note, category)
+            if hit:
+                dups.append(hit)
+                continue
+            entries.append({"id": "e-" + os.urandom(4).hex(), "type": core.EXPENSE,
+                            "cat": category, "value": amount, "unit": "money", "note": note,
+                            "src": "expense_button",
+                            "at": dt.datetime.now().isoformat(timespec="seconds")})
+        st.pop("pending", None)
+        if entries:
+            core.add_entries(STORE.data, day, entries)
+            st["last_item"] = {"kind": "entry", "day": day}
         await STORE.save()
-        await update.effective_message.reply_text(
-            entries_saved_text(dt.date.fromisoformat(day), [entry]), reply_markup=saved_markup(day, uid))
+        if entries:
+            await update.effective_message.reply_text(
+                entries_saved_text(dt.date.fromisoformat(day), entries),
+                reply_markup=saved_markup(day, uid))
+        if dups:
+            await update.effective_message.reply_text(
+                "\n".join(dup_text(x) for x in dups),
+                reply_markup=(None if entries else saved_markup(day, uid)))
         return True
 
     if kind == "amount":
