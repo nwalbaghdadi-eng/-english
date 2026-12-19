@@ -19,6 +19,7 @@ DEDUCTION = "deduction"
 LATENESS = "lateness"
 PERMISSION = "permission"
 ABSENCE = "absence"
+ABSENCE_SATURDAY_DAYS = 2.0
 OVERTIME = "overtime"
 DAYOFF = "dayoff"
 ADVANCE = "advance"
@@ -137,21 +138,23 @@ def detect_type(text: str):
 _NUM = re.compile(r"(\d+(?:[.,]\d+)?)")
 
 _WORD_NUMBERS = [
-    (re.compile(r"\bساعتين ونص\b"), 2.5),
-    (re.compile(r"\bساعه ونص\b"), 1.5),
-    (re.compile(r"\bنص ساعه\b"), 0.5),
-    (re.compile(r"\bربع ساعه\b"), 0.25),
-    (re.compile(r"\bتلات ساعات\b"), 3.0),
-    (re.compile(r"\bاربع ساعات\b"), 4.0),
-    (re.compile(r"\bخمس ساعات\b"), 5.0),
-    (re.compile(r"\bساعتين\b"), 2.0),
-    (re.compile(r"\bساعه\b"), 1.0),
-    (re.compile(r"\bنص يوم\b"), 0.5),
-    (re.compile(r"\bنص\b"), 0.5),
-    (re.compile(r"\bربع\b"), 0.25),
-    (re.compile(r"\bيومين\b"), 2.0),
-    (re.compile(r"\bتلات ايام\b"), 3.0),
-    (re.compile(r"\bيوم\b"), 1.0),
+    (re.compile(r"\bساعتين ونص\b"), 2.5, False),
+    (re.compile(r"\bساعه ونص\b"), 1.5, False),
+    (re.compile(r"\bنص ساعه\b"), 0.5, False),
+    (re.compile(r"\bربع ساعه\b"), 0.25, False),
+    (re.compile(r"\bتلات ساعات\b"), 3.0, False),
+    (re.compile(r"\bاربع ساعات\b"), 4.0, False),
+    (re.compile(r"\bخمس ساعات\b"), 5.0, False),
+    (re.compile(r"\bساعتين\b"), 2.0, False),
+    (re.compile(r"\bساعه\b"), 1.0, False),
+    (re.compile(r"\bنص يوم\b"), 0.5, True),
+    (re.compile(r"\bنص\b"), 0.5, False),
+    (re.compile(r"\bربع\b"), 0.25, False),
+    (re.compile(r"\bبيومين\b"), 2.0, True),
+    (re.compile(r"\bبيوم\b"), 1.0, True),
+    (re.compile(r"\bيومين\b"), 2.0, True),
+    (re.compile(r"\bتلات ايام\b"), 3.0, True),
+    (re.compile(r"\bيوم\b"), 1.0, True),
 ]
 
 
@@ -163,10 +166,16 @@ def find_value(text: str, typ: str):
     """يرجع (قيمة, وحده) أو (None, None) حسب نوع الحركة."""
     n = norm(text)
     unit = UNIT.get(typ, "money")
+    has_digit = bool(_NUM.search(n))
 
-    # 1) مدة من كلام زي "ساعتين" / "نص ساعه"
-    for rx, val in _WORD_NUMBERS:
-        if rx.search(n):
+    # 1) مدة من كلام زي "ساعتين" / "نص ساعه" — بس لو مفيش رقم مكتوب،
+    #    عشان «صرفت يوم الجمعة 80 ج» متبقاش 1 ج من كلمة "يوم".
+    if not has_digit:
+        for rx, val, is_day in _WORD_NUMBERS:
+            if not rx.search(n):
+                continue
+            if unit == "money" and is_day:
+                continue
             if unit == "min":
                 return val * 60, "min"
             if unit == "hour":
@@ -437,6 +446,9 @@ def parse_message(text: str, today: dt.date, overtime_start: str = "17:30"):
                                 "reason": "type"})
             continue
         val, unit = find_value(clause, typ)
+        if typ == ABSENCE and val is None:
+            # الغياب بيتحسب أيام، والسؤال مبيبقاش «المبلغ كام؟»
+            val, unit = 1.0, "day"
         if typ == OVERTIME:
             from_times = overtime_from_times(clause, overtime_start)
             if from_times:
@@ -560,6 +572,24 @@ def add_entries(ledger, day: str, entries):
     return d
 
 
+def absence_days(ledger, day: str) -> float:
+    """أيام الغياب: من بنود الغياب، وإلا من نوع اليوم. السبت بيومين."""
+    info = (ledger.get("days") or {}).get(day) or {}
+    total = 0.0
+    for e in info.get("entries") or []:
+        if e.get("type") == ABSENCE:
+            total += float(e.get("value") or 0)
+    if not total and info.get("nature") == "absent":
+        total = 1.0
+    if total:
+        try:
+            if dt.date.fromisoformat(day).weekday() == 5:   # السبت = يومين
+                total = max(total, ABSENCE_SATURDAY_DAYS)
+        except ValueError:
+            pass
+    return total
+
+
 def day_totals(ledger, day: str):
     t = {k: 0.0 for k in LABELS}
     t["exp_home"] = 0.0
@@ -578,6 +608,7 @@ def day_totals(ledger, day: str):
         t[typ] = t.get(typ, 0.0) + v
         if typ == EXPENSE:
             t["exp_" + (e.get("cat") or "other")] += v
+    t[ABSENCE] = absence_days(ledger, day)
     return t
 
 
@@ -803,6 +834,11 @@ def day_summary(ledger, day: str) -> str:
             lines.append(f"• مواصلات مش منسوبة لمأمورية: {money(left)} ج")
         lines.append("")
     if not entries:
+        if t[ABSENCE]:
+            lines.append(f"غياب: {money(t[ABSENCE])} يوم")
+            if t[ABSENCE] >= ABSENCE_SATURDAY_DAYS and d.weekday() == 5:
+                lines.append("السبت بيتحسب يومين.")
+            return "\n".join(lines)
         lines.append("مفيش حاجة متسجلة اليوم ده.")
         return "\n".join(lines)
 
