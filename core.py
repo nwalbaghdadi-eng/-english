@@ -963,6 +963,18 @@ MONEY_SETTINGS = [
 ]
 
 
+def month_working_days(year: int, month: int) -> int:
+    """أيام الشغل في الشهر: من غير الجُمع (أسبوعه السبت–الخميس)."""
+    d = dt.date(year, month, 1)
+    nxt = dt.date(year + (month == 12), (month % 12) + 1, 1)
+    n = 0
+    while d < nxt:
+        if d.weekday() != 4:      # الجمعة راحة
+            n += 1
+        d += dt.timedelta(days=1)
+    return n
+
+
 def pay_summary(ledger, year: int, month: int) -> str:
     start = dt.date(year, month, 1)
     nxt = dt.date(year + (month == 12), (month % 12) + 1, 1)
@@ -986,7 +998,22 @@ def pay_summary(ledger, year: int, month: int) -> str:
     base = rate("base_salary")
     ot_rate = rate("overtime_per_hour")
     do_rate = rate("dayoff_per_day")
-    ab_rate = rate("absence_per_day")
+    # خصم يوم الغياب: من الإعدادات لو موجود، وإلا من المرتب على أيام الشغل.
+    # مش بنسأله عنه؛ بنحسبه ونقول الرقم اللي استخدمناه.
+    ab_rate = None
+    ab_note = ""
+    raw_ab = s.get("absence_per_day")
+    if raw_ab not in (None, ""):
+        try:
+            ab_rate = float(raw_ab)
+        except (TypeError, ValueError):
+            ab_rate = None
+    if ab_rate is None and base:
+        work_days = month_working_days(year, month)
+        if work_days:
+            ab_rate = base / work_days
+            ab_note = (f"خصم اليوم = {money(base)} ÷ {work_days} يوم عمل "
+                       f"= {money(ab_rate)} ج")
     late_rate = rate("lateness_per_hour")
     perm_rate = rate("permission_per_hour")
     grace = s.get("grace_minutes") or 0
@@ -1031,9 +1058,11 @@ def pay_summary(ledger, year: int, month: int) -> str:
         if ab_rate is not None:
             ded = t[ABSENCE] * ab_rate
             lines.append(f"غياب {money(t[ABSENCE])} يوم: -{money(ded)} ج")
+            if ab_note:
+                lines.append(f"  ({ab_note})")
             total -= ded
         else:
-            lines.append(f"غياب {money(t[ABSENCE])} يوم: محتاج خصم اليوم")
+            lines.append(f"غياب {money(t[ABSENCE])} يوم — الخصم بيتحسب لما المرتب الأساسي يتحدد")
     if t[DEDUCTION]:
         lines.append(f"خصومات: -{money(t[DEDUCTION])} ج")
         total -= t[DEDUCTION]
