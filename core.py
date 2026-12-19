@@ -572,6 +572,18 @@ def add_entries(ledger, day: str, entries):
     return d
 
 
+_ABSENCE_COUNT_HINT = re.compile(r"\d|\b(يوم|يومين|بيوم|بيومين|ايام|أيام)\b")
+
+
+def absence_count_from(text: str):
+    """عدد أيام الغياب اللي قاله بنفسه، أو None لو محددش (وقتها بنسأله)."""
+    n = norm(text or "")
+    if not _ABSENCE_COUNT_HINT.search(n):
+        return None
+    val, _unit = find_value(text, ABSENCE)
+    return val or None
+
+
 def absence_days(ledger, day: str) -> float:
     """أيام الغياب: من بنود الغياب، وإلا من نوع اليوم. السبت بيومين."""
     info = (ledger.get("days") or {}).get(day) or {}
