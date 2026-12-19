@@ -1953,6 +1953,26 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
     base = selected_day(STORE.data, uid)
     entries, unclear = core.parse_message(text, today, STORE.data["settings"].get("overtime_start", "17:30"))
 
+    # الغياب: عدد الأيام سؤاله، والمبلغ مش سؤاله
+    ask_days = None
+    if core.absence_count_from(text) is None:
+        kept = []
+        for e in entries:
+            if e.get("type") == core.ABSENCE:
+                ask_days = core.day_hint(text, today) or base
+            else:
+                kept.append(e)
+        entries = kept
+    if ask_days is not None:
+        st["pending"] = {"kind": "absence_days", "day": ask_days.isoformat()}
+        await STORE.save()
+        await update.effective_message.reply_text(
+            absence_question(ask_days.isoformat()),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{ask_days.isoformat()}")]]))
+        if not entries:
+            return
+
     by_day: dict[str, list] = {}
     for e in entries:
         d = core.day_hint(text, today) or base
@@ -2005,10 +2025,43 @@ async def handle_text_entries(update: Update, uid: int, text: str) -> None:
         )
 
 
+def absence_question(day: str) -> str:
+    """سؤال الأيام بس — الفلوس مش سؤاله."""
+    try:
+        d = dt.date.fromisoformat(day)
+    except (TypeError, ValueError):
+        return "الغياب بكم يوم؟ اكتب الرقم بس."
+    if d.weekday() == 5:
+        return "الغياب بكم يوم؟ السبت عادة يومين — اكتب 2."
+    return "الغياب بكم يوم؟ اكتب الرقم بس، زي 1 أو 2."
+
+
 async def handle_pending(update: Update, uid: int, text: str) -> bool:
     st = state_of(STORE.data, uid)
     pending = st.get("pending") or {}
     kind = pending.get("kind")
+
+    if kind == "absence_days":
+        day = pending.get("day") or core.today_cairo().isoformat()
+        val = core.absence_count_from(text)
+        if not val or val <= 0:
+            await update.effective_message.reply_text(
+                absence_question(day),
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("↩️ رجوع", callback_data=f"bk:{day}")]]))
+            return True
+        entry = {"id": "e-" + os.urandom(4).hex(), "type": core.ABSENCE, "cat": None,
+                 "value": val, "unit": "day", "note": "غياب", "src": "absence_days",
+                 "at": dt.datetime.now().isoformat(timespec="seconds")}
+        core.add_entries(STORE.data, day, [entry])
+        core.set_nature(STORE.data, day, "absent")
+        st.pop("pending", None)
+        st["last_item"] = {"kind": "entry", "day": day}
+        await STORE.save()
+        await update.effective_message.reply_text(
+            entries_saved_text(dt.date.fromisoformat(day), [entry]),
+            reply_markup=saved_markup(day, uid))
+        return True
 
     if kind == "bonus_state":
         day = pending.get("day") or core.today_cairo().isoformat()
@@ -2694,6 +2747,10 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     uid = update.effective_user.id
     data = query.data or ""
     await query.answer()
+    # سؤال أيام الغياب ميتعلقش على ضغطة زرار تانية
+    _st_cb = state_of(STORE.data, uid)
+    if (_st_cb.get("pending") or {}).get("kind") == "absence_days" and not data.startswith("bk:"):
+        _st_cb.pop("pending", None)
 
     if data.startswith("d:"):
         day = data.split(":", 1)[1]
@@ -3299,11 +3356,16 @@ async def _on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                                            reply_markup=nature_submenu(day, key))
             return
         core.set_nature(STORE.data, day, key)
+        if key == "absent" and not any(
+                e.get("type") == core.ABSENCE
+                for e in (STORE.data.get("days", {}).get(day) or {}).get("entries") or []):
+            state_of(STORE.data, uid)["pending"] = {"kind": "absence_days", "day": day}
         await STORE.save()
         d = dt.date.fromisoformat(day)
+        extra = "" if key != "absent" else "\n" + absence_question(day)
         await query.message.reply_text(
             f"تم تسجيل: {NATURES[key]['label']} — {core.fmt_day(d)}\n"
-            "اختر نوع الحركة، أو اكتب كما تريد.",
+            "اختر نوع الحركة، أو اكتب كما تريد." + extra,
             reply_markup=saved_markup(day, uid),
         )
         return
