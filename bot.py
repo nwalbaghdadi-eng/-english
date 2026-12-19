@@ -3783,12 +3783,46 @@ def run_with_retry(build=None, run=None, sleep=None, max_attempts: int = 20) -> 
     raise RuntimeError("polling conflict: استنفدت المحاولات")
 
 
+def repair_known_rows() -> list[str]:
+    """تصحيح بنود اتسجلت غلط قبل ما البارس يتصلّح. بيرجع اللي اتغير.
+
+    «صرفت يوم الجمعة 80 ج كبده» اتسجلت 1 ج، لآن كلمة «يوم» كانت بتتقري رقم.
+    الشرط مقيّد باليوم والمبلغ والكلام، فمش بيلمس أي بند تاني، ولو اتصلّح خلاص مش بيلاقي حاجة.
+    """
+    fixes = []
+    day = (STORE.data.get("days") or {}).get("2026-12-18") or {}
+    for e in day.get("entries") or []:
+        note = e.get("note") or ""
+        if (e.get("type") == core.EXPENSE
+                and abs(float(e.get("value") or 0) - 1.0) < 0.001
+                and "كبده" in note and "80" in note):
+            e["value"] = 80.0
+            e["unit"] = "money"
+            fixes.append(e.get("id") or "?")
+    # سؤال المبلغ اللي اتفتح غلط: الغياب مش جزاء، السبت يومين
+    for st in (STORE.data.get("state") or {}).values():
+        p = (st or {}).get("pending") or {}
+        if (p.get("kind") == "amount" and p.get("type") == core.DEDUCTION
+                and p.get("day") == "2026-12-19" and "جزاء" in (p.get("clause") or "")):
+            st.pop("pending", None)
+            fixes.append("pending-deduction-2026-12-19")
+    return fixes
+
+
 def main() -> None:
     STORE.require_durable = True
     try:
         asyncio.run(STORE.load())
     except StoreUnavailable:
         log.error("Redis ledger unavailable; updates and saves are blocked until it loads")
+
+    try:
+        fixed = repair_known_rows()
+        if fixed:
+            asyncio.run(STORE.save())
+            log.info("repaired mis-parsed expense rows: %s -> 80 on 2026-12-18", fixed)
+    except Exception:  # noqa: BLE001
+        log.exception("repair failed")
 
     start_health_server()
     log.info("salary bot is running")
