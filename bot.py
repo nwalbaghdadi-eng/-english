@@ -1079,6 +1079,7 @@ def welcome_text(today=None) -> str:
 # ---------------------------------------------------------------------------
 # المخزن: Upstash Redis (REST) + نسخة محلية مؤقتة
 # ---------------------------------------------------------------------------
+STARTED_AT = time.time()
 STORE_UNAVAILABLE_REPLY = "مش قادر أوصل لسجل المرتب دلوقتي. مقدرتش أأكد الحفظ. جرّب تاني بعد شوية."
 
 
@@ -3590,7 +3591,9 @@ class HealthHandler(BaseHTTPRequestHandler):
             op = law_open()
             return self._json(200, {"ok": True, "open": len(op), "flags": op})
         store = "store=unavailable" if not STORE.ready else ("store=on" if STORE.remote else "store=off")
-        body = f"salary bot is alive | {store} | days={len(STORE.data.get('days', {}))}".encode()
+        up_min = int((time.time() - STARTED_AT) / 60)
+        body = (f"salary bot is alive | {store} | "
+                f"days={len(STORE.data.get('days', {}))} | up={up_min}m").encode()
         self.send_response(200 if STORE.ready else 503)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -3758,13 +3761,24 @@ async def on_error(update, context) -> None:
         # Don't race the instance shutting down just to persist a diagnostics line.
         log.warning("Telegram polling overlap; skipping ledger write")
         return
+    # خطأ شبكة قبل ما أي تحديث يوصل: تيليجرام نفسه بيرجع 502 لحظة، والبوت بيعيد
+    # المحاولة لوحده بعد ثانية. مش عطل في حاجة عندنا، فمش بياخد سطر في سجل
+    # التشخيص (اللي بيتقري كل ليلة) — بيتسجل في لوج ريندر بس.
+    if type(err).__name__ in ("NetworkError", "TimedOut", "RetryAfter") \
+            and getattr(update, "effective_message", None) is None:
+        log.warning("telegram network hiccup, auto-retried: %r", err)
+        return
     tb = ""
     try:
         import traceback as _tb
         tb = "".join(_tb.format_exception(type(err), err, err.__traceback__))[-900:]
     except Exception:  # noqa: BLE001
         pass
-    diag_add("error", err=repr(err)[:300], tb=tb)
+    _cb = update.callback_query if update is not None else None
+    diag_add("error", err=repr(err)[:300], tb=tb,
+             upd=type(update).__name__ if update is not None else "none",
+             uid=(update.effective_user.id if getattr(update, "effective_user", None) else 0),
+             cb=(_cb.data if _cb else ""))
     try:
         await STORE.save()
     except Exception:  # noqa: BLE001
